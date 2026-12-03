@@ -116,6 +116,14 @@ def s_carry():
     srv.shutdown(); shutil.rmtree(d)
 
 
+def s_totp():
+    print("Scenario 10: TOTP login (no daily approval) and the RFC 6238 test vector")
+    check("TOTP code matches the RFC 6238 vector", g.totp_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", at=59) == "287082", g.totp_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", at=59))
+    ex, G, clk, al, srv, d = setup(); G.api.totp_secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; G.api.token = None; G.cycle()
+    b = ex.token_bodies[-1]; check("token requested with key_type totp and a 6-digit code", b.get("key_type") == "totp" and len(b.get("totp", "")) == 6 and "checksum" not in b, str(b))
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -183,7 +191,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

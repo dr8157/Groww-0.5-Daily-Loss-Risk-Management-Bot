@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Exchange:
     def __init__(self):
-        self.orders, self.ltp, self.n, self.tok, self.valid = [], {}, 0, 0, set(); self.reject_market = False; self.calls = []; self.carry = {}
+        self.orders, self.ltp, self.n, self.tok, self.valid = [], {}, 0, 0, set(); self.reject_market = False; self.calls = []; self.carry = {}; self.token_bodies = []
 
     def place(self, b):
         self.n += 1; key = f"{b['exchange']}_{b['trading_symbol']}"; px = self.ltp[key]
@@ -47,7 +47,7 @@ def serve(ex):
         def _auth(self): return self.headers.get("Authorization", "").replace("Bearer ", "") in ex.valid
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}"); path = self.path.split("?")[0]
-            if path.endswith("/token/api/access"): ex.tok += 1; t = f"TOK{ex.tok}"; ex.valid.add(t); return self._send(200, {"token": t})
+            if path.endswith("/token/api/access"): ex.tok += 1; ex.token_bodies.append(body); t = f"TOK{ex.tok}"; ex.valid.add(t); return self._send(200, {"token": t})
             if not self._auth(): return self._send(401, {"status": "FAILURE"})
             try:
                 if path.endswith("/order/create"): o = ex.place(body); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": o["order_status"], "remark": "ok"}})

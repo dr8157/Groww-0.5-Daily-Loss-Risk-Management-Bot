@@ -48,14 +48,24 @@ def load_config(path):
 
 
 # ---------------------------------------------------------------------------------------------------------------- Groww API
+def totp_code(secret, at=None, digits=6, step=30):
+    """RFC 6238 one-time code (no extra package needed)"""
+    import base64, hmac as _h, struct
+    k = base64.b32decode(secret.replace(" ", "").upper() + "=" * (-len(secret.replace(" ", "")) % 8)); c = int((time.time() if at is None else at) // step)
+    h = _h.new(k, struct.pack(">Q", c), hashlib.sha1).digest(); o = h[-1] & 15
+    return str((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 10 ** digits).zfill(digits)
+
+
 class Groww:
-    def __init__(self, base, token=None, key=None, secret=None, log=print):
-        self.base, self.token, self.key, self.secret, self.log = base.rstrip("/"), token, key, secret, log
+    def __init__(self, base, token=None, key=None, secret=None, log=print, totp_secret=None):
+        self.base, self.token, self.key, self.secret, self.log, self.totp_secret = base.rstrip("/"), token, key, secret, log, totp_secret
 
     def mint(self):
-        if not (self.key and self.secret): raise RuntimeError("No GROWW_TOKEN and no GROWW_KEY/GROWW_SECRET: cannot authenticate")
-        ts = str(int(time.time())); chk = hashlib.sha256((self.secret + ts).encode()).hexdigest()
-        req = urllib.request.Request(self.base + "/v1/token/api/access", data=json.dumps({"key_type": "approval", "checksum": chk, "timestamp": ts}).encode(),
+        if self.key and self.totp_secret: body = {"key_type": "totp", "totp": totp_code(self.totp_secret)}          # TOTP login: GROWW_KEY holds the TOTP token from the dashboard
+        elif self.key and self.secret:
+            ts = str(int(time.time())); body = {"key_type": "approval", "checksum": hashlib.sha256((self.secret + ts).encode()).hexdigest(), "timestamp": ts}
+        else: raise RuntimeError("No GROWW_TOKEN and no GROWW_KEY with GROWW_SECRET (or GROWW_TOTP_SECRET): cannot authenticate")
+        req = urllib.request.Request(self.base + "/v1/token/api/access", data=json.dumps(body).encode(),
                                      headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json", "Accept": "application/json", "X-API-VERSION": "1.0"}, method="POST")
         try: b = json.loads(urllib.request.urlopen(req, timeout=30).read())
         except urllib.error.HTTPError as e:
@@ -417,7 +427,7 @@ def main():
     if a.selftest:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import selftest; sys.exit(selftest.main())
     cfg = load_config(a.config)
-    api = Groww(cfg["base_url"], os.environ.get("GROWW_TOKEN"), os.environ.get("GROWW_KEY"), os.environ.get("GROWW_SECRET"))
+    api = Groww(cfg["base_url"], os.environ.get("GROWW_TOKEN"), os.environ.get("GROWW_KEY"), os.environ.get("GROWW_SECRET"), totp_secret=os.environ.get("GROWW_TOTP_SECRET"))
     if a.seed_month is not None:
         g = Guard(cfg, api, live=a.live); today = dt.datetime.now(IST).date(); g.write_ledger(f"{today:%Y-%m}-00", a.seed_month)
         print(f"seeded {today:%Y-%m} month-to-date at Rs{a.seed_month:,.0f}"); return

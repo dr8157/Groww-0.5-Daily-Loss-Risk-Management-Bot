@@ -107,6 +107,15 @@ def s_quiet():
     srv.shutdown(); shutil.rmtree(d)
 
 
+def s_carry():
+    print("Scenario 9: a long position carried over from earlier days is flattened once when locked (no flip-flop)")
+    ex, G, clk, al, srv, d = setup(); ex.carry[SYM] = 130
+    G.state.update(day=str(clk["t"].date()), day_locked=True, lock_reason="daily"); G.save(); move(ex, G, 100); move(ex, G, 100); move(ex, G, 100)
+    sells = [c for c in ex.calls if c[0] == "create" and c[1]["transaction_type"] == "SELL"]; buys = [c for c in ex.calls if c[0] == "create" and c[1]["transaction_type"] == "BUY"]
+    check("carried long sold exactly once, no re-buy", len(sells) == 1 and not buys and ex.net(SYM) == 0, f"sells={len(sells)} buys={len(buys)} net={ex.net(SYM)}")
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -174,7 +183,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

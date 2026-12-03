@@ -283,12 +283,12 @@ class Guard:
         exp = {}
         for k, s in sym.items():
             if s["qty"]: exp[k] = dict(qty=s["qty"], product=s["product"], segment=s["segment"])
-        for p in positions:
-            k = (p["exchange"], p["trading_symbol"])
-            if k in sym: continue
-            q = (p.get("carry_forward_debit_quantity") or 0) - (p.get("carry_forward_credit_quantity") or 0)
-            if not q: q = (p.get("net_carry_forward_quantity") or 0)
-            if q: exp[k] = dict(qty=q, product=p.get("product"), segment=p["segment"])
+        for p in positions:                                   # Groww's own net quantity (positive = long) is the truth; credit = BUY side, debit = SELL side
+            k = (p.get("exchange") or "NSE", p["trading_symbol"]); q = p.get("quantity")
+            if q is None: q = (p.get("carry_forward_credit_quantity") or 0) - (p.get("carry_forward_debit_quantity") or 0) if k not in sym else None
+            if q is None: continue
+            if q: exp[k] = dict(qty=q, product=p.get("product") or exp.get(k, {}).get("product"), segment=p.get("segment") or exp.get(k, {}).get("segment") or "FNO")
+            else: exp.pop(k, None)
         return exp
 
     # ---- actions

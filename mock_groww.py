@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Exchange:
     def __init__(self):
-        self.orders, self.ltp, self.n, self.tok, self.valid = [], {}, 0, 0, set(); self.reject_market = False; self.calls = []
+        self.orders, self.ltp, self.n, self.tok, self.valid = [], {}, 0, 0, set(); self.reject_market = False; self.calls = []; self.carry = {}
 
     def place(self, b):
         self.n += 1; key = f"{b['exchange']}_{b['trading_symbol']}"; px = self.ltp[key]
@@ -24,16 +24,19 @@ class Exchange:
         raise ValueError("cannot cancel")
 
     def net(self, sym):
-        return sum((o["filled_quantity"] if o["transaction_type"] == "BUY" else -o["filled_quantity"]) for o in self.orders if o["trading_symbol"] == sym)
+        return self.carry.get(sym, 0) + sum((o["filled_quantity"] if o["transaction_type"] == "BUY" else -o["filled_quantity"]) for o in self.orders if o["trading_symbol"] == sym)
 
     def positions(self):
         out = {}
         for o in self.orders:
             if o["filled_quantity"]:
                 p = out.setdefault(o["trading_symbol"], dict(trading_symbol=o["trading_symbol"], exchange=o["exchange"], product=o["product"], credit_quantity=0, debit_quantity=0, credit_price=0, debit_price=0, quantity=0, realised_pnl=0))
-                if o["transaction_type"] == "BUY": p["debit_quantity"] += o["filled_quantity"]; p["debit_price"] = o["average_fill_price"]
-                else: p["credit_quantity"] += o["filled_quantity"]; p["credit_price"] = o["average_fill_price"]
-                p["quantity"] = p["debit_quantity"] - p["credit_quantity"]
+                if o["transaction_type"] == "BUY": p["credit_quantity"] += o["filled_quantity"]; p["credit_price"] = o["average_fill_price"]      # Groww: credit = BUY side
+                else: p["debit_quantity"] += o["filled_quantity"]; p["debit_price"] = o["average_fill_price"]
+                p["quantity"] = p["credit_quantity"] - p["debit_quantity"]
+        for sym, q in self.carry.items():                                                                                    # positions carried over from earlier days
+            p = out.setdefault(sym, dict(trading_symbol=sym, exchange="NSE", segment="FNO", product="NRML", credit_quantity=0, debit_quantity=0, credit_price=0, debit_price=0, quantity=0, realised_pnl=0))
+            p["quantity"] += q
         return list(out.values())
 
 

@@ -1,0 +1,4 @@
+# HTTPS in front of the phone page. Replace with a (sub)domain pointing at your VPS; Caddy gets the certificate by itself.
+risk.example.com {
+    reverse_proxy 127.0.0.1:8787
+}

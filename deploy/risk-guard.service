@@ -1,0 +1,13 @@
+[Unit]
+Description=Groww risk guard
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=riskguard
+WorkingDirectory=/opt/risk-guard
+EnvironmentFile=/etc/risk-guard.env
+ExecStart=/usr/bin/python3 -I /opt/risk-guard/groww_risk_guard.py --config /opt/risk-guard/config.json --live --yes
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

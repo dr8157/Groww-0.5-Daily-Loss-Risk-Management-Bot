@@ -1,0 +1,62 @@
+"""Minimal in-process mock of the Groww Trade API endpoints the risk guard uses (orders, positions, LTP, token). For selftest only."""
+import json, threading, urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Exchange:
+    def __init__(self):
+        self.orders, self.ltp, self.n, self.tok, self.valid = [], {}, 0, 0, set(); self.reject_market = False; self.calls = []
+
+    def place(self, b):
+        self.n += 1; key = f"{b['exchange']}_{b['trading_symbol']}"; px = self.ltp[key]
+        o = dict(groww_order_id=f"GM{self.n:06d}", trading_symbol=b["trading_symbol"], order_status="OPEN", quantity=b["quantity"], price=b.get("price", 0), trigger_price=b.get("trigger_price", 0),
+                 filled_quantity=0, remaining_quantity=b["quantity"], average_fill_price=0, exchange=b["exchange"], order_type=b["order_type"], transaction_type=b["transaction_type"],
+                 segment=b["segment"], product=b["product"], created_at=f"2026-12-03T11:00:{self.n % 60:02d}", exchange_time=f"2026-12-03T11:00:{self.n % 60:02d}", order_reference_id=b.get("order_reference_id"))
+        if b["order_type"] == "MARKET" and self.reject_market: raise ValueError("market orders not allowed in this contract")
+        buy = b["transaction_type"] == "BUY"
+        if b["order_type"] == "MARKET" or (b["order_type"] == "LIMIT" and ((buy and b["price"] >= px) or (not buy and b["price"] <= px))):
+            o.update(order_status="EXECUTED", filled_quantity=b["quantity"], remaining_quantity=0, average_fill_price=px)
+        self.orders.append(o); self.calls.append(("create", b)); return o
+
+    def cancel(self, oid):
+        for o in self.orders:
+            if o["groww_order_id"] == oid and o["order_status"] == "OPEN": o["order_status"] = "CANCELLED"; self.calls.append(("cancel", oid)); return o
+        raise ValueError("cannot cancel")
+
+    def net(self, sym):
+        return sum((o["filled_quantity"] if o["transaction_type"] == "BUY" else -o["filled_quantity"]) for o in self.orders if o["trading_symbol"] == sym)
+
+    def positions(self):
+        out = {}
+        for o in self.orders:
+            if o["filled_quantity"]:
+                p = out.setdefault(o["trading_symbol"], dict(trading_symbol=o["trading_symbol"], exchange=o["exchange"], product=o["product"], credit_quantity=0, debit_quantity=0, credit_price=0, debit_price=0, quantity=0, realised_pnl=0))
+                if o["transaction_type"] == "BUY": p["debit_quantity"] += o["filled_quantity"]; p["debit_price"] = o["average_fill_price"]
+                else: p["credit_quantity"] += o["filled_quantity"]; p["credit_price"] = o["average_fill_price"]
+                p["quantity"] = p["debit_quantity"] - p["credit_quantity"]
+        return list(out.values())
+
+
+def serve(ex):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def _send(self, code, obj): b = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        def _auth(self): return self.headers.get("Authorization", "").replace("Bearer ", "") in ex.valid
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}"); path = self.path.split("?")[0]
+            if path.endswith("/token/api/access"): ex.tok += 1; t = f"TOK{ex.tok}"; ex.valid.add(t); return self._send(200, {"token": t})
+            if not self._auth(): return self._send(401, {"status": "FAILURE"})
+            try:
+                if path.endswith("/order/create"): o = ex.place(body); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": o["order_status"], "remark": "ok"}})
+                if path.endswith("/order/cancel"): o = ex.cancel(body["groww_order_id"]); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": "CANCELLED"}})
+            except ValueError as e: return self._send(400, {"status": "FAILURE", "error": str(e)})
+            self._send(404, {})
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
+            if not self._auth(): return self._send(401, {"status": "FAILURE"})
+            seg = q.get("segment", [""])[0]
+            if u.path.endswith("/order/list"): return self._send(200, {"status": "SUCCESS", "payload": {"order_list": [o for o in ex.orders if o["segment"] == seg] if int(q.get("page", ["0"])[0]) == 0 else []}})
+            if u.path.endswith("/positions/user"): return self._send(200, {"status": "SUCCESS", "payload": {"positions": ex.positions() if seg == "FNO" else []}})
+            if u.path.endswith("/live-data/ltp"): ks = q["exchange_symbols"][0].split(","); return self._send(200, {"status": "SUCCESS", "payload": {k: ex.ltp[k] for k in ks if k in ex.ltp}})
+            self._send(404, {})
+    srv = HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start(); return srv

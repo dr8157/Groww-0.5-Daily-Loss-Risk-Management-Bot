@@ -1,0 +1,183 @@
+"""Scenario tests for groww_risk_guard against the local mock. Run:  python3 risk/groww_risk_guard.py --selftest"""
+import datetime as dt, os, shutil, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import groww_risk_guard as g, mock_groww as m
+
+SYM, KEY = "NIFTY26DEC23000CE", "NSE_NIFTY26DEC23000CE"
+IST = g.IST; FAILS = []
+
+
+def check(name, cond, extra=""):
+    print(("  PASS  " if cond else "  FAIL  ") + name + (f"   {extra}" if extra and not cond else "")); None if cond else FAILS.append(name)
+
+
+def order(side, qty, typ="MARKET", price=0, trig=0, sym=SYM):
+    return dict(trading_symbol=sym, quantity=qty, validity="DAY", exchange="NSE", segment="FNO", product="NRML", order_type=typ, transaction_type=side, price=price, trigger_price=trig, order_reference_id="USERORDER1")
+
+
+def setup(live=True, now=None, ledger=None, reject_market=False):
+    ex = m.Exchange(); ex.reject_market = reject_market; ex.ltp[KEY] = 100.0; srv = m.serve(ex)
+    d = tempfile.mkdtemp(prefix="rg_"); cfg = g.load_config(None); cfg.update(state_dir=d, base_url=f"http://127.0.0.1:{srv.server_address[1]}", daily_cap=5000.0, monthly_cap=30000.0, segments=["FNO"])
+    if ledger is not None: open(os.path.join(d, "ledger.csv"), "w").write("date,net_pnl\n" + "".join(f"{k},{v}\n" for k, v in ledger.items()))
+    clock = {"t": now or dt.datetime(2026, 12, 3, 11, 0, tzinfo=IST)}; alerts = []
+    api = g.Groww(cfg["base_url"], key="k", secret="s"); guard = g.Guard(cfg, api, live=live, now_fn=lambda: clock["t"], alert_fn=lambda msg: alerts.append(msg))
+    return ex, guard, clock, alerts, srv, d
+
+
+def move(ex, guard, px):
+    ex.ltp[KEY] = px; return guard.cycle()
+
+
+def s_daily():
+    print("Scenario 1: daily Rs5,000 limit, short 130 qty, price runs against it, stop-loss order pending, then user re-enters")
+    ex, G, clk, al, srv, d = setup()
+    ex.place(order("SELL", 130)); ex.place(order("BUY", 130, "SL_M", trig=140))          # short @100 with a pending SL
+    for px in (100, 110, 120, 128, 132): st = move(ex, G, px)
+    check("no trip before the buffer level", not G.state.get("day_locked"), str(st))
+    check("warned at 50% and 80%", any("50%" in a for a in al) and any("80%" in a for a in al), str(al))
+    st = move(ex, G, 135)                                                                # loss = 35*130 = 4550 + charges > 4500 trip level
+    check("trips at the limit", G.state.get("day_locked") is True)
+    check("pending stop-loss order cancelled", any(c[0] == "cancel" for c in ex.calls))
+    check("short bought back (account flat)", ex.net(SYM) == 0, f"net={ex.net(SYM)}")
+    sq = [c[1] for c in ex.calls if c[0] == "create" and c[1]["order_reference_id"].startswith("RG")]
+    check("square-off was a MARKET BUY of 130", len(sq) == 1 and sq[0]["transaction_type"] == "BUY" and sq[0]["quantity"] == 130 and sq[0]["order_type"] == "MARKET", str(sq))
+    ex.place(order("SELL", 65)); ex.place(order("BUY", 65, "LIMIT", price=60))           # user sneaks a new short and a resting order
+    move(ex, G, 135)
+    check("new position squared off on the very next poll", ex.net(SYM) == 0, f"net={ex.net(SYM)}")
+    check("new resting order cancelled", all(o["order_status"] != "OPEN" for o in ex.orders))
+    loss = sum(((o["average_fill_price"] * o["filled_quantity"]) * (1 if o["transaction_type"] == "SELL" else -1)) for o in ex.orders)
+    check("realised loss stays near the limit", -5400 < loss < -4300, f"loss={loss:.0f}")
+    clk["t"] += dt.timedelta(days=1); ex.orders.clear(); st = move(ex, G, 135)        # Groww's order list is per day
+    check("lock releases next trading day (day limit only)", not G.state.get("day_locked"))
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def s_monthly():
+    print("Scenario 2: month already -Rs27,000, so today's limit shrinks to Rs3,000 and the month locks")
+    ex, G, clk, al, srv, d = setup(ledger={"2026-12-00": -27000.0})
+    lim = G.limits(clk["t"].date()); check("effective limit = 3,000 (month remaining)", abs(lim["effective"] - 3000) < 1 and lim["reason"] == "month", str(lim))
+    ex.place(order("SELL", 130))
+    for px in (105, 112, 118): move(ex, G, px)
+    move(ex, G, 121)                                                                       # 21*130 = 2730 + charges > 2700
+    check("monthly-limit trip", G.state.get("day_locked") and G.state.get("lock_reason") == "month" and G.state.get("month_locked"), str(G.state))
+    check("flat after trip", ex.net(SYM) == 0)
+    clk["t"] += dt.timedelta(days=1); ex.place(order("SELL", 65)); move(ex, G, 121)
+    check("next day still locked for the month and new trade flattened", G.state.get("day_locked") and ex.net(SYM) == 0)
+    clk["t"] = dt.datetime(2027, 1, 4, 10, 0, tzinfo=IST); move(ex, G, 121)
+    check("unlocks in the new month", not G.state.get("day_locked") and not G.state.get("month_locked"))
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def s_dry():
+    print("Scenario 3: dry run never touches the account")
+    ex, G, clk, al, srv, d = setup(live=False)
+    ex.place(order("SELL", 130)); n0 = len(ex.calls); move(ex, G, 140)
+    check("breach detected and logged", G.state.get("day_locked") and any("DRY RUN" in a for a in al))
+    check("no orders sent", len(ex.calls) == n0 and ex.net(SYM) == -130)
+    check("dry state kept separate from live state", os.path.exists(os.path.join(d, "state.dry.json")) and not os.path.exists(os.path.join(d, "state.json")))
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def s_token():
+    print("Scenario 4: token expires mid-day")
+    ex, G, clk, al, srv, d = setup()
+    st = move(ex, G, 100); check("first cycle ok", st is not None); ex.valid.clear()
+    st = move(ex, G, 100); check("re-authenticates after 401 and carries on", st is not None and ex.tok >= 2, f"tokens minted={ex.tok}")
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def s_fallback():
+    print("Scenario 5: exchange rejects MARKET orders -> aggressive LIMIT fallback")
+    ex, G, clk, al, srv, d = setup(reject_market=True)
+    ex.reject_market = False; ex.place(order("SELL", 130)); ex.reject_market = True
+    move(ex, G, 140)
+    lim = [c[1] for c in ex.calls if c[0] == "create" and c[1]["order_type"] == "LIMIT"]
+    check("LIMIT BUY above the last price placed and filled", len(lim) >= 1 and lim[0]["price"] > 140 and ex.net(SYM) == 0, f"limit orders={lim} net={ex.net(SYM)}")
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def s_quiet():
+    print("Scenario 6: profitable day and outside market hours -> guard stays out of the way, EOD ledger written")
+    ex, G, clk, al, srv, d = setup()
+    ex.place(order("SELL", 130)); st = move(ex, G, 90)
+    check("profit day: no lock, no orders beyond the user's", not G.state.get("day_locked") and len(ex.calls) == 1 and st["net_pnl"] > 0, str(st))
+    clk["t"] = dt.datetime(2026, 12, 3, 15, 41, tzinfo=IST); G.eod(clk["t"])
+    L = G.ledger(); check("EOD ledger entry recorded", "2026-12-03" in L and L["2026-12-03"] > 0, str(L))
+    check("not in hours at 20:00 and on Saturday", not G.in_hours(dt.datetime(2026, 12, 3, 20, 0, tzinfo=IST)) and not G.in_hours(dt.datetime(2026, 12, 5, 11, 0, tzinfo=IST)))
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def bell_setup(now, cfg_extra=None, prev_days=()):
+    """guard with a real config file, so edits to it can be tested"""
+    ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
+    cp = os.path.join(d, "config.json"); base = dict(daily_limit_inr=5000.0, monthly_limit_inr=30000.0, segments=["FNO"], state_dir=d, base_url=f"http://127.0.0.1:{srv.server_address[1]}"); base.update(cfg_extra or {})
+    json_dump(cp, base); clock = {"t": now}; alerts = []
+
+    def mk():
+        cfg = g.load_config(cp); api = g.Groww(cfg["base_url"], key="k", secret="s")
+        return g.Guard(cfg, api, live=True, now_fn=lambda: clock["t"], alert_fn=lambda msg: alerts.append(msg), cfg_path=cp)
+    return ex, mk, cp, clock, alerts, srv, d
+
+
+def json_dump(p, o):
+    import json; json.dump(o, open(p, "w"))
+
+
+def edit(cp, **kw):
+    import json; c = json.load(open(cp)); c.update(kw); json.dump(c, open(cp, "w"))
+
+
+def s_bell():
+    print("Scenario 7: config editable until 09:15, then frozen; raising the limit after hitting it does nothing")
+    T = lambda h, mi: dt.datetime(2026, 12, 3, h, mi, tzinfo=IST)
+    ex, mk, cp, clk, al, srv, d = bell_setup(T(9, 0)); G = mk(); G.cycle()
+    check("pre-bell commit written at 5,000", G.c["daily_cap"] == 5000)
+    edit(cp, daily_limit_inr=8000.0); clk["t"] = T(9, 10); G = mk(); G.cycle()
+    check("pre-bell edit to 8,000 accepted", G.c["daily_cap"] == 8000, str(G.c["daily_cap"]))
+    edit(cp, daily_limit_inr=5000.0); clk["t"] = T(9, 14); G = mk(); G.cycle()
+    check("pre-bell edit back to 5,000 accepted", G.c["daily_cap"] == 5000)
+    clk["t"] = T(9, 15); G.cycle()
+    check("bell alert sent", any("BELL" in a for a in al), str(al))
+    ex.place(order("SELL", 130)); ex.place(order("BUY", 130, "SL_M", trig=140))
+    edit(cp, daily_limit_inr=15000.0); clk["t"] = T(10, 0); ex.ltp[KEY] = 100.0; G.cycle()
+    check("edit after the bell ignored (still 5,000)", G.c["daily_cap"] == 5000 and any("IGNORED" in a for a in al), str(al))
+    ex.ltp[KEY] = 136.0; G.cycle()
+    check("trips at the 5,000 level despite 15,000 in the config", G.state.get("day_locked") is True and ex.net(SYM) == 0)
+    # restart evasion: edit config, delete the state files, restart
+    for f in os.listdir(d):
+        if f.startswith("state") or f.startswith("dry_state"): os.remove(os.path.join(d, f))
+    clk["t"] = T(10, 30); G = mk(); G.cycle()
+    check("restart + deleted state: still frozen at 5,000", G.c["daily_cap"] == 5000)
+    check("restart re-locks from broker data", G.state.get("day_locked") is True, str(G.state))
+    ex.place(order("SELL", 65)); G.cycle()
+    check("new entry squared off after restart", ex.net(SYM) == 0, f"net={ex.net(SYM)}")
+    srv.shutdown(); shutil.rmtree(d)
+
+    print("Scenario 8: late start, commit tampering, loosening delay")
+    ex, mk, cp, clk, al, srv, d = bell_setup(T(9, 0)); G = mk(); G.cycle(); clk["t"] = T(9, 16); G.cycle()
+    nxt = lambda h, mi: dt.datetime(2026, 12, 4, h, mi, tzinfo=IST)
+    edit(cp, daily_limit_inr=20000.0); clk["t"] = nxt(11, 0); G = mk(); G.cycle()
+    check("late start next day uses yesterday's 5,000, not the config's 20,000", G.c["daily_cap"] == 5000 and any("Started after the bell" in a for a in al), str(al))
+    cf = G.commit_path(dt.date(2026, 12, 4)); import json; c = json.load(open(cf)); c["daily_cap"] = 99999; json.dump(c, open(cf, "w"))
+    al.clear(); G = mk(); G.cycle()
+    check("tampered commit detected and ignored", any("edited or is corrupt" in a for a in al) and G.c["daily_cap"] == 5000, str(al))
+    srv.shutdown(); shutil.rmtree(d)
+
+    ex, mk, cp, clk, al, srv, d = bell_setup(T(9, 0), dict(loosen_delay_days=1)); G = mk(); G.cycle(); clk["t"] = T(9, 16); G.cycle()
+    edit(cp, daily_limit_inr=8000.0); clk["t"] = nxt(8, 0); G = mk(); G.cycle()
+    check("loosening delayed: next morning still 5,000", G.c["daily_cap"] == 5000, str(G.c["daily_cap"]))
+    edit(cp, daily_limit_inr=3000.0); G = mk(); G.cycle()
+    check("tightening applies immediately", G.c["daily_cap"] == 3000, str(G.c["daily_cap"]))
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def main():
+    real_sleep = g.time.sleep; g.time.sleep = lambda s: None
+    try:
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell): f()
+    finally: g.time.sleep = real_sleep
+    print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

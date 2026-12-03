@@ -1,5 +1,5 @@
 """Phone-friendly control page for the risk guard (standard library only).
-  RISK_UI_PASSWORD=...  python3 risk/webui.py --config risk/config.json [--port 8787] [--live]
+  RISK_UI_PASSWORD=...  python3 webui.py --config config.json [--port 8787] [--live]
 Shows today's limits and status; lets you change the limits ONLY before the bell (server-side check, same IST clock the guard uses).
 After 09:15 the form disappears and the server refuses edits. Put it behind HTTPS (see deploy/Caddyfile)."""
 import argparse, datetime as dt, hmac, html, json, os, secrets, sys, time

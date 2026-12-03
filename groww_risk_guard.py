@@ -15,14 +15,14 @@ WHAT IT DOES
 
 WHAT IT CANNOT DO (be aware)
   * The Groww API has no "block orders" switch, so it cannot stop you pressing Buy/Sell. It detects the position and flattens it within one poll (1-2 s) plus the order latency.
-  * It only protects while it is running: run it on an always-on machine with the whitelisted IP (see risk/README.md) and let it alert you if the token cannot be created.
+  * It only protects while it is running: run it on an always-on machine with the whitelisted IP (see README.md) and let it alert you if the token cannot be created.
   * Loss is measured on last traded prices; a fast option spike can overshoot the limit before the square-off fills. That is why a trip buffer (default 10% of the limit) is built in.
 
 MODES
-    python3 risk/groww_risk_guard.py --check              read-only report: positions, orders, P&L, limits (safe, run this first)
-    python3 risk/groww_risk_guard.py                      DRY RUN (default): logs what it would do, sends no orders
-    python3 risk/groww_risk_guard.py --live               LIVE: places cancel / square-off orders
-    python3 risk/groww_risk_guard.py --selftest           runs the scenario tests against a local mock of the Groww API
+    python3 groww_risk_guard.py --check              read-only report: positions, orders, P&L, limits (safe, run this first)
+    python3 groww_risk_guard.py                      DRY RUN (default): logs what it would do, sends no orders
+    python3 groww_risk_guard.py --live               LIVE: places cancel / square-off orders
+    python3 groww_risk_guard.py --selftest           runs the scenario tests against a local mock of the Groww API
 
 Credentials: GROWW_TOKEN (access token) or GROWW_KEY + GROWW_SECRET (the guard mints the token itself). Optional: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
 """
@@ -34,7 +34,7 @@ DEFAULTS = dict(
     capital=1_000_000, daily_limit_inr=None, daily_limit_pct=0.5, monthly_limit_inr=None, monthly_limit_pct=3.0,
     trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=2.0, locked_poll_seconds=1.0, segments=["FNO", "CASH"],
     market_open="09:15", market_close="15:30", eod_record="15:40", include_charges=True, brokerage_per_order=20.0,
-    use_limit_fallback=True, max_squareoff_rounds=4, loosen_delay_days=0, state_dir="risk/state", base_url="https://api.groww.in", order_prefix="RG")
+    use_limit_fallback=True, max_squareoff_rounds=4, loosen_delay_days=0, state_dir="state", base_url="https://api.groww.in", order_prefix="RG")
 FROZEN_KEYS = ("daily_cap", "monthly_cap", "trip_buffer_pct", "warn_pcts")   # the limits that freeze at the bell
 OPEN_STATUS = {"NEW", "ACKED", "TRIGGER_PENDING", "APPROVED", "MODIFICATION_REQUESTED", "OPEN", "PENDING"}
 
@@ -410,7 +410,7 @@ def check(cfg, api):
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("--config", default="risk/config.json"); ap.add_argument("--live", action="store_true"); ap.add_argument("--yes", action="store_true", help="skip the LIVE confirmation prompt (for a service)"); ap.add_argument("--check", action="store_true"); ap.add_argument("--selftest", action="store_true")
+    ap = argparse.ArgumentParser(); ap.add_argument("--config", default="config.json"); ap.add_argument("--live", action="store_true"); ap.add_argument("--yes", action="store_true", help="skip the LIVE confirmation prompt (for a service)"); ap.add_argument("--check", action="store_true"); ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--preflight", action="store_true", help="exit 0 only if the token can be created and the account is readable (run from cron before 09:15 and alert on failure)")
     ap.add_argument("--seed-month", type=float, help="set this month's P&L so far (negative = loss) before today, e.g. --seed-month -12000")
     a = ap.parse_args()

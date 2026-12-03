@@ -1,4 +1,4 @@
-"""Scenario tests for groww_risk_guard against the local mock. Run:  python3 risk/groww_risk_guard.py --selftest"""
+"""Scenario tests for groww_risk_guard against the local mock. Run:  python3 groww_risk_guard.py --selftest"""
 import datetime as dt, os, shutil, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import groww_risk_guard as g, mock_groww as m

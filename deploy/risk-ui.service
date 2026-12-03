@@ -5,7 +5,7 @@ After=network-online.target
 User=riskguard
 WorkingDirectory=/opt/risk-guard
 EnvironmentFile=/etc/risk-guard.env
-ExecStart=/usr/bin/python3 -I /opt/risk-guard/webui.py --config /opt/risk-guard/config.json --live
+ExecStart=/usr/bin/python3 -I /opt/risk-guard/webui.py --config /opt/risk-guard/config.json
 Restart=always
 [Install]
 WantedBy=multi-user.target

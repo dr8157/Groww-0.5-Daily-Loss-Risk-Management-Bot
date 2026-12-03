@@ -88,7 +88,7 @@ class H(BaseHTTPRequestHandler):
             try: d, m, b = float(f["daily"]), float(f["monthly"]), float(f["buffer"])
             except Exception: return self.out(page("Bad numbers."), 400)
             if not (500 <= d <= m and 0 <= b <= 30): return self.out(page("Daily must be >= 500 and <= monthly; buffer 0-30."), 400)
-            c = read_json(A["path"]) or {}; c.update(daily_limit_inr=d, monthly_limit_inr=m, trip_buffer_pct=b); tmp = A["path"] + ".tmp"; json.dump(c, open(tmp, "w"), indent=1); os.replace(tmp, A["path"])
+            c = read_json(A["path"]) or {}; c.update(daily_limit_inr=d, monthly_limit_inr=m, trip_buffer_pct=b); open(A["path"], "w").write(json.dumps(c, indent=1))     # in place: the service user can write the file but not its (root-owned) folder
             return self.out(page(f"Saved: daily {d:,.0f}, monthly {m:,.0f}, buffer {b:g}%. The guard picks it up within seconds."))
         self.out(b"", 404)
 

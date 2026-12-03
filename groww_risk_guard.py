@@ -356,9 +356,9 @@ class Guard:
     # ---- one monitoring cycle
     def cycle(self):
         now = self.now_fn(); day = now.date(); self.roll_state(day); self.ensure_commit(now)
-        try: orders, positions, ltp = self.snapshot(day); self.fail_since = None
+        try: orders, positions, ltp = self.snapshot(day); self.fail_since = None; self.health(True)
         except RuntimeError as e:
-            self.fail_since = self.fail_since or now; self.log(f"cannot read account: {e}", "ERROR")
+            self.health(False, e); self.fail_since = self.fail_since or now; self.log(f"cannot read account: {e}", "ERROR")
             if (now - self.fail_since).total_seconds() > 60 and "alerted_fail" not in self.state.get("_t", {}):
                 self.alert(f"GUARD BLIND for {int((now - self.fail_since).total_seconds())}s - cannot read Groww ({e}). Positions are NOT being protected.", "CRIT"); self.state.setdefault("_t", {})["alerted_fail"] = 1
             return None
@@ -395,6 +395,23 @@ class Guard:
                 self.state["ledger_day"] = str(day); self.save()
             except RuntimeError as e: self.log(f"EOD record failed: {e}", "ERROR")
 
+    def health(self, ok, err=""):
+        """heartbeat for the phone page: is the guard alive and can it read Groww?"""
+        f = os.path.join(self.c["state_dir"], "health.json" if self.live else "health.dry.json"); h = {}
+        try: h = json.load(open(f))
+        except Exception: pass
+        now = self.now_fn(); h.update(ts=f"{now:%Y-%m-%d %H:%M:%S}", login_ok=bool(ok), error=("" if ok else str(err)[:160]), in_hours=self.in_hours(now), live=self.live)
+        if ok: h["last_ok"] = h["ts"]
+        try: json.dump(h, open(f, "w"))
+        except Exception: pass
+
+    def probe(self, now):
+        """outside market hours: prove every few minutes that the login still works"""
+        if (getattr(self, "_probed", None) is not None) and (now - self._probed).total_seconds() < 300: return
+        self._probed = now
+        try: self.api.positions(self.c["segments"][0]); self.health(True)
+        except Exception as e: self.health(False, e)
+
     def run(self):
         self.log(f"guard started: {'LIVE' if self.live else 'DRY RUN'} daily cap Rs{self.c['daily_cap']:,.0f}, monthly cap Rs{self.c['monthly_cap']:,.0f}, trip buffer {self.c['trip_buffer_pct']}%")
         while True:
@@ -404,7 +421,7 @@ class Guard:
                 except Exception as e: self.log(f"cycle error: {e!r}", "ERROR")
                 time.sleep(self.c["locked_poll_seconds"] if self.state.get("day_locked") else self.c["poll_seconds"])
             else:
-                self.ensure_commit(now); self.eod(now); time.sleep(20)
+                self.ensure_commit(now); self.eod(now); self.probe(now); time.sleep(20)
 
 
 # ---------------------------------------------------------------------------------------------------------------- read-only report

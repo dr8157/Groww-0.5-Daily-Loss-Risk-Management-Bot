@@ -62,6 +62,7 @@ def serve(ex):
             u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
             if not self._auth(): return self._send(401, {"status": "FAILURE"})
             seg = q.get("segment", [""])[0]
+            if seg and seg == getattr(ex, "fail_segment", None) and not u.path.endswith("/live-data/ltp"): return self._send(400, {"status": "FAILURE", "error": {"code": "GA001", "message": "Bad Request. Please check your request parameters"}})
             if u.path.endswith("/order/list"): return self._send(200, {"status": "SUCCESS", "payload": {"order_list": [o for o in ex.orders if o["segment"] == seg] if int(q.get("page", ["0"])[0]) == 0 else []}})
             if u.path.endswith("/positions/user"): return self._send(200, {"status": "SUCCESS", "payload": {"positions": ex.positions() if seg == "FNO" else []}})
             if u.path.endswith("/live-data/ltp"): ks = q["exchange_symbols"][0].split(","); return self._send(200, {"status": "SUCCESS", "payload": {k: ex.ltp[k] for k in ks if k in ex.ltp}})

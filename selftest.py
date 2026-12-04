@@ -199,6 +199,16 @@ def s_unsupported():
     srv.shutdown(); shutil.rmtree(d)
 
 
+def s_segfail():
+    print("Scenario 17: a failing commodity read must not blind the guard for F&O")
+    ex, G, clk, al, srv, d = setup(); G.c["segments"] = ["FNO", "COMMODITY"]; G.unsupported = {"COMMODITY"}; ex.fail_segment = "COMMODITY"
+    ex.place(order("SELL", 130)); st = move(ex, G, 100)
+    check("cycle still works and sees the F&O short", st is not None and ex.net(SYM) == -130, str(st))
+    ex.fail_segment = "FNO"; G.c["segments"] = ["FNO"]; G.unsupported = set(); r = G.cycle()
+    check("but a failing F&O read is still treated as blind (not hidden)", r is None)
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -266,7 +276,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity, s_unsupported): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity, s_unsupported, s_segfail): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

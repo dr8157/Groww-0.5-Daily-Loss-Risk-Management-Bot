@@ -119,7 +119,7 @@ class Groww:
                     continue
                 if e.code == 403: raise RuntimeError("403 (IP not whitelisted or session approval missing in the Groww dashboard): " + msg)
                 if e.code == 429 or e.code >= 500: time.sleep(min(8, 2 ** attempt)); continue
-                raise RuntimeError(last)                               # 4xx: a real rejection, caller decides
+                raise RuntimeError(f"{path}{'?segment=' + str(params['segment']) if params and 'segment' in params else ''}: {last}")      # 4xx: a real rejection, caller decides
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 last = str(e); time.sleep(min(8, 2 ** attempt))
         raise RuntimeError("Groww API unreachable: " + str(last))
@@ -326,8 +326,14 @@ class Guard:
     def snapshot(self, day):
         orders, positions = [], []
         for seg in self.c["segments"]:
-            orders += [dict(o, segment=o.get("segment") or seg) for o in self.api.orders(seg)]
-            positions += [dict(p, segment=seg) for p in self.api.positions(seg)]
+            try:
+                so = [dict(o, segment=o.get("segment") or seg) for o in self.api.orders(seg)]; sp = [dict(p, segment=seg) for p in self.api.positions(seg)]
+            except RuntimeError as e:
+                if seg in self.unsupported and "IP_BLOCKED" not in str(e):        # a segment the bot cannot trade anyway (commodities) must never blind it for equity / F&O
+                    if f"readfail_{seg}" not in self.tamper_alerted: self.tamper_alerted.add(f"readfail_{seg}"); self.log(f"could not read the {seg} segment ({e}): skipping it, other segments still protected", "WARN")
+                    continue
+                raise
+            self.tamper_alerted.discard(f"readfail_{seg}"); orders += so; positions += sp
         keys = {}
         for o in orders:
             if (o.get("filled_quantity") or 0) > 0: keys.setdefault(o.get("segment"), set()).add(f"{o['exchange']}_{o['trading_symbol']}")

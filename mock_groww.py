@@ -47,6 +47,7 @@ def serve(ex):
         def _auth(self): return self.headers.get("Authorization", "").replace("Bearer ", "") in ex.valid
         def do_POST(self):
             n = int(self.headers.get("Content-Length", 0)); body = json.loads(self.rfile.read(n) or b"{}"); path = self.path.split("?")[0]
+            if path.endswith("/token/api/access") and getattr(ex, "token_429", False): ex.token_bodies.append(body); return self._send(429, {"status": "FAILURE", "error": "rate limited"})
             if path.endswith("/token/api/access"): ex.tok += 1; ex.token_bodies.append(body); t = f"TOK{ex.tok}"; ex.valid.add(t); return self._send(200, {"token": t})
             if not self._auth(): return self._send(401, {"status": "FAILURE"})
             try:

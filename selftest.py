@@ -134,6 +134,18 @@ def s_health():
     shutil.rmtree(d)
 
 
+def s_backoff():
+    print("Scenario 12: token endpoint refuses (429): guard backs off instead of hammering, and reuses a saved token")
+    ex, G, clk, al, srv, d = setup(); ex.token_429 = True; G.api.token = None; G.api.token_file = os.path.join(d, "tok.json")
+    for _ in range(30): G.cycle()
+    check("at most 2 token requests in 30 cycles while refused", len(ex.token_bodies) <= 2, str(len(ex.token_bodies)))
+    ex.token_429 = False; G.api.mint_after = 0; G.api.token = None; G.cycle()
+    check("recovers once the endpoint accepts", G.api.token is not None)
+    api2 = g.Groww(G.c["base_url"], key="k", secret="s", token_file=G.api.token_file)
+    check("a restarted process reuses today's saved token (no new mint)", api2.token == G.api.token, str(api2.token))
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -201,7 +213,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

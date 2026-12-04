@@ -57,10 +57,27 @@ def totp_code(secret, at=None, digits=6, step=30):
 
 
 class Groww:
-    def __init__(self, base, token=None, key=None, secret=None, log=print, totp_secret=None):
+    def __init__(self, base, token=None, key=None, secret=None, log=print, totp_secret=None, token_file=None):
         self.base, self.token, self.key, self.secret, self.log, self.totp_secret = base.rstrip("/"), token, key, secret, log, totp_secret
+        self.mint_after, self.mint_fail, self.mint_err, self.token_file = 0.0, 0, "", token_file
+        if not token and token_file: self.load_token()
+
+    def load_token(self):
+        """reuse the token minted earlier today (survives restarts, --check runs); Groww limits token requests, so never mint needlessly"""
+        try:
+            d = json.load(open(self.token_file)); day = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 19800))
+            if d.get("day") == day and d.get("token"): self.token = d["token"]; return True
+        except Exception: pass
+        return False
 
     def mint(self):
+        now = time.time()
+        if now < self.mint_after: raise RuntimeError(f"Token request failed recently ({self.mint_err}); next try in {int(self.mint_after - now)}s")      # backoff: no hammering
+        try: return self._mint()
+        except RuntimeError as e:
+            self.mint_fail += 1; self.mint_err = str(e)[:120]; self.mint_after = time.time() + (65 if "429" in str(e) else min(60, 5 * 2 ** min(self.mint_fail, 4))); raise
+
+    def _mint(self):
         if self.key and self.totp_secret: body = {"key_type": "totp", "totp": totp_code(self.totp_secret)}          # TOTP login: GROWW_KEY holds the TOTP token from the dashboard
         elif self.key and self.secret:
             ts = str(int(time.time())); body = {"key_type": "approval", "checksum": hashlib.sha256((self.secret + ts).encode()).hexdigest(), "timestamp": ts}
@@ -72,6 +89,11 @@ class Groww:
             raise RuntimeError(f"Token request failed: HTTP {e.code} {e.read().decode()[:200]}. If 403: approve today's API session in the Groww dashboard (it must be approved every day) and check the server IP is whitelisted.")
         self.token = b.get("token") or b.get("payload", {}).get("token")
         if not self.token: raise RuntimeError("Token response had no token: " + json.dumps(b)[:200])
+        self.mint_fail = 0; self.mint_after = 0.0; self.mints_today = getattr(self, "mints_today", 0) + 1
+        if self.token_file:
+            try:
+                fd = os.open(self.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(fd, json.dumps({"day": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 19800)), "token": self.token}).encode()); os.close(fd)
+            except Exception: pass
         return self.token
 
     def call(self, method, path, params=None, body=None, tries=4):
@@ -85,7 +107,11 @@ class Groww:
                 return json.loads(urllib.request.urlopen(urllib.request.Request(url, data=data, headers=hdr, method=method), timeout=15).read())
             except urllib.error.HTTPError as e:
                 msg = e.read().decode()[:300]; last = f"HTTP {e.code} {msg}"
-                if e.code == 401: self.token = None; continue          # token expired -> mint again
+                if e.code == 401:                                      # token expired -> forget it (and the cached copy), mint again
+                    self.token = None
+                    try: os.remove(self.token_file)
+                    except Exception: pass
+                    continue
                 if e.code == 403: raise RuntimeError("403 (IP not whitelisted or session approval missing in the Groww dashboard): " + msg)
                 if e.code == 429 or e.code >= 500: time.sleep(min(8, 2 ** attempt)); continue
                 raise RuntimeError(last)                               # 4xx: a real rejection, caller decides
@@ -444,7 +470,7 @@ def main():
     if a.selftest:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import selftest; sys.exit(selftest.main())
     cfg = load_config(a.config)
-    api = Groww(cfg["base_url"], os.environ.get("GROWW_TOKEN"), os.environ.get("GROWW_KEY"), os.environ.get("GROWW_SECRET"), totp_secret=os.environ.get("GROWW_TOTP_SECRET"))
+    api = Groww(cfg["base_url"], os.environ.get("GROWW_TOKEN"), os.environ.get("GROWW_KEY"), os.environ.get("GROWW_SECRET"), totp_secret=os.environ.get("GROWW_TOTP_SECRET"), token_file=os.path.join(cfg["state_dir"], "token.live.json" if a.live else "token.dry.json"))
     if a.seed_month is not None:
         g = Guard(cfg, api, live=a.live); today = dt.datetime.now(IST).date(); g.write_ledger(f"{today:%Y-%m}-00", a.seed_month)
         print(f"seeded {today:%Y-%m} month-to-date at Rs{a.seed_month:,.0f}"); return

@@ -324,12 +324,13 @@ class Guard:
 
     # ---- data
     def snapshot(self, day):
-        orders, positions = [], []
+        orders, positions = [], []; self.skipped = []
         for seg in self.c["segments"]:
             try:
                 so = [dict(o, segment=o.get("segment") or seg) for o in self.api.orders(seg)]; sp = [dict(p, segment=seg) for p in self.api.positions(seg)]
             except RuntimeError as e:
                 if seg in self.unsupported and "IP_BLOCKED" not in str(e):        # a segment the bot cannot trade anyway (commodities) must never blind it for equity / F&O
+                    self.skipped.append(seg)
                     if f"readfail_{seg}" not in self.tamper_alerted: self.tamper_alerted.add(f"readfail_{seg}"); self.log(f"could not read the {seg} segment ({e}): skipping it, other segments still protected", "WARN")
                     continue
                 raise
@@ -447,7 +448,7 @@ class Guard:
             if v["qty"] and v.get("ltp") is None: self.log(f"no live price for open position {k[1]}: P&L may be understated", "WARN")
         lim = self.limits(day); status = dict(ts=f"{now:%Y-%m-%d %H:%M:%S}", net_pnl=round(net, 2), gross=round(gross, 2), charges=round(ch, 2), locked=self.state.get("day_locked", False),
                                               lock_reason=self.state.get("lock_reason"), effective_limit=lim["effective"], trip_level=round(lim["trip_level"], 2), month_to_date_before_today=round(lim["mtd"], 2),
-                                              open_symbols={f"{k[1]}": v["qty"] for k, v in sym.items() if v["qty"]}, unprotected=self.stuck_positions(positions, orders, sym))
+                                              open_symbols={f"{k[1]}": v["qty"] for k, v in sym.items() if v["qty"]}, unprotected=self.stuck_positions(positions, orders, sym), skipped_segments=list(getattr(self, 'skipped', [])))
         json.dump(status, open(os.path.join(self.c["state_dir"], "status.json"), "w"), indent=1)
         if not self.state.get("day_locked"):
             if lim["effective"] <= 0 or -net >= lim["trip_level"]:

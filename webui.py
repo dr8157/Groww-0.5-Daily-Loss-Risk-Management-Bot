@@ -42,6 +42,30 @@ def health_line(c):
     return f"<p class=ok>&#10003; Guard running &middot; Groww login OK &middot; order access {'OK' if h.get('orders_ok') else 'not yet checked'} &middot; checked {int(age)}s ago ({'market hours' if h.get('in_hours') else 'outside market hours'})</p>"
 
 
+def month_view(c, com):
+    """this month's P&L for the page: saved days from the guard's ledger + today's live figure from status.json"""
+    import csv
+    d = now().date(); mk = f"{d:%Y-%m}"; rows = {}
+    try:
+        for r in csv.DictReader(open(os.path.join(c["state_dir"], "ledger.csv"))):
+            if r["date"][:7] == mk and r["date"] != str(d): rows[r["date"]] = float(r["net_pnl"])
+    except Exception: pass
+    st = read_json(os.path.join(c["state_dir"], "status.json" if A["live"] else "status.dry.json")) or {}
+    today = st.get("net_pnl") if str(st.get("ts", ""))[:10] == str(d) else None
+    before = sum(rows.values()); total = before + (today or 0.0)
+    cap = (com or {}).get("monthly_cap", c["monthly_cap"]); room = cap - max(0.0, -total)
+    money = lambda v: ("&#8722;" if v < 0 else "+") + f"&#8377;{abs(v):,.0f}"
+    cls = lambda v: "neg" if v < 0 else "pos"
+    out = f"<h3>This month</h3><p class=big><span class={cls(total)}>{money(total)}</span> <span class=s>month to date (net of estimated charges)</span></p>"
+    out += f"<p>Monthly loss limit &#8377;{cap:,.0f} &middot; room left &#8377;{room:,.0f}" + (" &middot; <b>MONTH LIMIT REACHED</b>" if room <= 0 else "") + "</p>"
+    out += f"<p class=s>Saved days {money(before)}" + (f" + today so far {money(today)}" if today is not None else " (today not recorded yet)") + "</p>"
+    seed = rows.pop(f"{mk}-00", None); days = sorted(rows.items(), reverse=True)
+    body = "".join(f"<tr><td>{k}</td><td class={cls(v)}>{money(v)}</td></tr>" for k, v in days[:15])
+    if today is not None: body = f"<tr><td>{d} (today)</td><td class={cls(today)}>{money(today)}</td></tr>" + body
+    if seed is not None: body += f"<tr><td>before the bot started</td><td class={cls(seed)}>{money(seed)}</td></tr>"
+    return out + (f"<table>{body}</table>" if body else "")
+
+
 def page(msg=""):
     c, com, st = status(); editable = pre_bell(); n = now()
     lock = "DAY LOCKED (limit hit)" if st.get("day_locked") else ("MONTH LOCKED" if st.get("month_locked") else "armed")
@@ -56,11 +80,12 @@ def page(msg=""):
                 f"Trip buffer %<input name=buffer type=number step=1 min=0 max=30 value={c['trip_buffer_pct']}>"
                 f"<button>Save</button></form><p class=s>Raising a limit may take effect after your loosening delay ({c['loosen_delay_days']} day(s)); lowering is immediate.</p>")
     else: form = f"<p class=s>Limits are frozen after {c['market_open']}. They can be changed again from tomorrow's pre-market (or this weekend).</p>"
+    form += month_view(c, com)
     log = ""
     try: log = html.escape("".join(open(os.path.join(c["state_dir"], "guard.log")).readlines()[-15:]))
     except Exception: pass
     return ("<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>Risk guard</title>"
-            "<style>body{font:16px system-ui;margin:16px;max-width:520px}input{display:block;width:100%;font-size:18px;padding:8px;margin:4px 0 12px;box-sizing:border-box}button{font-size:18px;padding:10px 20px}.s{color:#666;font-size:13px}pre{font-size:11px;overflow:auto;background:#f4f4f4;padding:8px}.m{background:#fff3cd;padding:8px}.ok{background:#e6f4ea;padding:8px;border-radius:6px}.bad{background:#fde7e9;padding:8px;border-radius:6px;font-weight:600}</style>"
+            "<style>body{font:16px system-ui;margin:16px;max-width:520px}input{display:block;width:100%;font-size:18px;padding:8px;margin:4px 0 12px;box-sizing:border-box}button{font-size:18px;padding:10px 20px}.s{color:#666;font-size:13px}pre{font-size:11px;overflow:auto;background:#f4f4f4;padding:8px}.m{background:#fff3cd;padding:8px}.big{font-size:26px;margin:4px 0}.pos{color:#0a7a3d}.neg{color:#c62828}table{border-collapse:collapse;width:100%;font-size:14px}td{padding:4px 6px;border-bottom:1px solid #eee}td+td{text-align:right}.ok{background:#e6f4ea;padding:8px;border-radius:6px}.bad{background:#fde7e9;padding:8px;border-radius:6px;font-weight:600}</style>"
             f"<h2>Risk guard</h2>{'<p class=m>' + html.escape(msg) + '</p>' if msg else ''}{rows}{form}<h3>Recent log</h3><pre>{log}</pre>").encode()
 
 

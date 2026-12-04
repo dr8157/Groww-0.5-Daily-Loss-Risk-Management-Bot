@@ -70,7 +70,10 @@ def page(msg=""):
     c, com, st = status(); editable = pre_bell(); n = now()
     lock = "DAY LOCKED (limit hit)" if st.get("day_locked") else ("MONTH LOCKED" if st.get("month_locked") else "armed")
     frozen = bool(com and com.get("frozen"))
-    rows = health_line(c) + f"<p><b>{lock}</b> &middot; {n:%a %d %b %H:%M} IST &middot; {'LIVE' if A['live'] else 'DRY RUN'}</p>"
+    stx = read_json(os.path.join(c["state_dir"], "status.json" if A["live"] else "status.dry.json")) or {}
+    unp = stx.get("unprotected") or {}
+    warn = ("<p class=bad>&#9888; OPEN POSITION THE BOT CANNOT CLOSE: " + html.escape(", ".join(f"{k} {v:+d}" for k, v in unp.items())) + ".<br>Groww does not accept API orders for commodities. If you hit your limit, close this one yourself in the Groww app.</p>") if unp else ""
+    rows = health_line(c) + warn + f"<p><b>{lock}</b> &middot; {n:%a %d %b %H:%M} IST &middot; {'LIVE' if A['live'] else 'DRY RUN'}</p>"
     if com: rows += f"<p>Today's limits: daily &#8377;{com['daily_cap']:,.0f}, monthly &#8377;{com['monthly_cap']:,.0f}, trip buffer {com['trip_buffer_pct']}%<br>{'FROZEN since the bell' if frozen else 'editable until ' + c['market_open']}</p>"
     form = ""
     if editable:

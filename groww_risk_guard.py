@@ -36,7 +36,7 @@ if os.environ.get("RISK_GUARD_IPV4", "1") != "0":           # Groww's order whit
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULTS = dict(
     capital=1_000_000, daily_limit_inr=None, daily_limit_pct=0.5, monthly_limit_inr=None, monthly_limit_pct=3.0,
-    trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=2.0, locked_poll_seconds=1.0, segments=["FNO", "CASH", "COMMODITY"], commodity_close="23:55", commodity_eod="23:58",
+    trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=2.0, locked_poll_seconds=1.0, segments=["FNO", "CASH", "COMMODITY"], order_unsupported_segments=["COMMODITY"], commodity_close="23:55", commodity_eod="23:58",
     market_open="09:15", market_close="15:30", eod_record="15:40", include_charges=True, brokerage_per_order=20.0,
     use_limit_fallback=True, max_squareoff_rounds=4, loosen_delay_days=0, state_dir="state", base_url="https://api.groww.in", order_prefix="RG")
 FROZEN_KEYS = ("daily_cap", "monthly_cap", "trip_buffer_pct", "warn_pcts")   # the limits that freeze at the bell
@@ -206,7 +206,7 @@ class Guard:
         self.state_file = os.path.join(cfg["state_dir"], "state.json" if live else "state.dry.json")
         self.ledger_file = os.path.join(cfg["state_dir"], "ledger.csv"); self.log_file = os.path.join(cfg["state_dir"], "guard.log")
         self.state = json.load(open(self.state_file)) if os.path.exists(self.state_file) else {}
-        self.warned = set(); self.seq = 0; self.fail_since = None; self.last_ltp = {}; self.tamper_alerted = set()
+        self.warned = set(); self.seq = 0; self.fail_since = None; self.last_ltp = {}; self.tamper_alerted = set(); self.unsupported = set(self.c.get("order_unsupported_segments") or []); self.stuck_alert_at = None
 
     # ---- plumbing
     def log(self, msg, level="INFO"):
@@ -375,6 +375,7 @@ class Guard:
                 r = self.api.place(**body); self.log(f"SQUARE-OFF {side} {q} {ts}: {r.get('payload', {}).get('order_status')} {r.get('payload', {}).get('remark', '')}")
             except RuntimeError as e:
                 self.log(f"market order rejected for {ts}: {e}", "ERROR")
+                if "not supported for" in str(e).lower() and "segment" in str(e).lower(): self.unsupported.add(e_seg := exp[(ex, ts)]["segment"]); self.log(f"Groww does not accept orders for segment {e_seg}: the guard will stop trying and warn you instead", "CRIT"); continue
                 p = ltp.get(f"{ex}_{ts}")
                 if self.c["use_limit_fallback"] and p:
                     px = round(round(p * (1.05 if side == "BUY" else 0.95) / 0.05) * 0.05, 2) or 0.05
@@ -388,9 +389,22 @@ class Guard:
         self.alert(f"{'MONTHLY' if lim['reason'] == 'month' else 'DAILY'} LOSS LIMIT HIT: today Rs{net:,.0f} (limit Rs{lim['effective']:,.0f}, month-to-date before today Rs{lim['mtd']:,.0f}). "
                    f"{'Squaring off' if self.live else 'DRY RUN - would square off'} everything and locking trading for the {'rest of the month' if self.state.get('month_locked') else 'day'}.", "CRIT")
 
+    def stuck_positions(self, positions, orders, sym):
+        """open positions in segments where Groww's API does not accept orders (commodities): the guard can see them but cannot close them"""
+        return {f"{k[1]}": v["qty"] for k, v in self.exposure(orders, positions, sym).items() if v["segment"] in self.unsupported}
+
+    def split_stuck(self, exp):
+        ok = {k: v for k, v in exp.items() if v["segment"] not in self.unsupported}; stuck = {k: v for k, v in exp.items() if v["segment"] in self.unsupported}
+        if stuck:
+            now = self.now_fn()
+            if self.stuck_alert_at is None or (now - self.stuck_alert_at).total_seconds() > 600:
+                self.stuck_alert_at = now
+                self.alert("Open position(s) the bot CANNOT close because Groww does not accept API orders for that segment: " + ", ".join(f"{k[1]} {v['qty']:+d}" for k, v in stuck.items()) + ". Close them manually in the Groww app.", "CRIT")
+        return ok
+
     def enforce(self, orders, positions, ltp, sym):
         n = self.cancel_open_orders(orders)
-        exp = self.exposure(orders, positions, sym)
+        exp = self.exposure(orders, positions, sym); exp = self.split_stuck(exp)
         if exp:
             found = ", ".join("%s %+d" % (k[1], v["qty"]) for k, v in exp.items())
             self.log("locked: exposure found %s -> flattening" % found, "WARN")
@@ -400,7 +414,7 @@ class Guard:
                 time.sleep(1.0)
                 orders, positions, ltp = self.snapshot(self.now_fn().date())
                 *_, sym = compute_pnl(orders, ltp, self.now_fn().date(), self.c["brokerage_per_order"], False)
-                exp = self.exposure(orders, positions, sym)
+                exp = self.split_stuck(self.exposure(orders, positions, sym))
                 if not exp: self.alert("Account is flat after square-off.", "INFO"); break
             else: self.alert(f"STILL NOT FLAT after {self.c['max_squareoff_rounds']} rounds: {exp}. Close manually NOW.", "CRIT")
         return n, exp
@@ -420,7 +434,7 @@ class Guard:
             if v["qty"] and v.get("ltp") is None: self.log(f"no live price for open position {k[1]}: P&L may be understated", "WARN")
         lim = self.limits(day); status = dict(ts=f"{now:%Y-%m-%d %H:%M:%S}", net_pnl=round(net, 2), gross=round(gross, 2), charges=round(ch, 2), locked=self.state.get("day_locked", False),
                                               lock_reason=self.state.get("lock_reason"), effective_limit=lim["effective"], trip_level=round(lim["trip_level"], 2), month_to_date_before_today=round(lim["mtd"], 2),
-                                              open_symbols={f"{k[1]}": v["qty"] for k, v in sym.items() if v["qty"]})
+                                              open_symbols={f"{k[1]}": v["qty"] for k, v in sym.items() if v["qty"]}, unprotected=self.stuck_positions(positions, orders, sym))
         json.dump(status, open(os.path.join(self.c["state_dir"], "status.json"), "w"), indent=1)
         if not self.state.get("day_locked"):
             if lim["effective"] <= 0 or -net >= lim["trip_level"]:

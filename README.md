@@ -31,7 +31,7 @@ Think of the bot as a **circuit breaker** in your home. You do not touch it norm
 
 | What | How it helps |
 |---|---|
-| **Watches everything** | Shares and delivery, futures and options, **and commodities (MCX)**, one combined limit. Commodity hours run into the late evening, so it keeps watching until 11:55 PM |
+| **Watches everything it can** | Shares, futures and options (closed automatically), and commodities (MCX): their profit or loss counts toward the one combined limit and an open commodity position is flagged in red, **but Groww does not allow API orders for commodities, so the bot cannot close them. You must close those yourself** |
 | **Daily loss limit** (default 0.5% of capital, ₹5,000 on ₹10 lakh) | Stops one bad day from damaging your account |
 | **Monthly loss limit** (default ₹30,000) | Stops a bad month from snowballing. If you have already lost a lot this month, today's limit shrinks automatically |
 | **Auto square-off** | Cancels your pending orders and closes open positions, **short (sold) positions first**, because those can lose the most |
@@ -79,7 +79,7 @@ Being honest about the limits is part of risk management.
 
 1. **It cannot guarantee your loss stops at the limit.** Option prices can jump in seconds. If the market jumps, you can lose more than the limit before the bot's orders are filled. That is why there is a buffer, and why position size matters.
 2. **It only protects while it is running and connected.** If the server is down, or Groww's service is down, or Groww stops accepting its orders, there is no protection. The page's green or red line shows this.
-3. **It only watches the account segments it is set up for** (equity, F&O and commodity by default). A segment missing from its settings is not protected, so check the settings if you start trading something new. It also only counts today's trades. A position carried over from an earlier day is closed if the limit is hit, but yesterday's price move on it is not added to today's loss.
+3. **It cannot close commodity (MCX) positions.** Groww's API currently refuses orders for the commodity segment. The bot shows a red warning and logs an alert, and you must close the position by hand in the Groww app. It also only watches the account segments it is set up for. A segment missing from its settings is not protected, so check the settings if you start trading something new. It also only counts today's trades. A position carried over from an earlier day is closed if the limit is hit, but yesterday's price move on it is not added to today's loss.
 4. **The loss it sees is an estimate.** It rebuilds your profit and loss from your orders and an estimate of charges, so it can differ a little from Groww's own number.
 5. **It does not give trading advice.** It does not decide what to buy or sell. It only enforces your limit.
 6. **Someone with full access to the server can switch it off.** The bell is a strong speed bump against your own impulses, not a vault.

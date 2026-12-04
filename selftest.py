@@ -184,6 +184,21 @@ def s_commodity():
     srv.shutdown(); shutil.rmtree(d)
 
 
+def s_unsupported():
+    print("Scenario 16: Groww refuses orders for a segment (commodities): stop retrying, flag the position, still protect the rest")
+    import json
+    ex, G, clk, al, srv, d = setup(); G.unsupported = set(); ex.refuse_orders = True; ex.carry[SYM] = 10
+    G.state.update(day=str(clk["t"].date()), day_locked=True, lock_reason="daily"); G.save()
+    for _ in range(6): G.cycle()
+    creates = [c for c in ex.calls if c[0] == "create" and not str(c[1].get("trading_symbol", "")).startswith("ZZ")]
+    check("learned the segment is unsupported after the first refusal", "FNO" in G.unsupported, str(G.unsupported))
+    check("did not keep hammering Groww with orders", len(creates) <= 2, str(len(creates)))
+    check("CRIT alert tells the user to close it by hand", any("CANNOT close" in a for a in al), str(al)[:300])
+    st = json.load(open(os.path.join(d, "status.json")))
+    check("status lists the position as unprotected", SYM in st.get("unprotected", {}), str(st))
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -251,7 +266,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity, s_unsupported): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

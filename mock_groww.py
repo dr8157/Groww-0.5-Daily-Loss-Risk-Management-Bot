@@ -52,6 +52,7 @@ def serve(ex):
             if not self._auth(): return self._send(401, {"status": "FAILURE"})
             try:
                 if path.endswith("/order/create") and getattr(ex, "ip_blocked", False): return self._send(401, {"status": "FAILURE", "error": {"code": "GA005", "message": "Request from unregistered IP address.", "metadata": None}})
+                if path.endswith("/order/create") and getattr(ex, "refuse_orders", False) and not str(body.get("trading_symbol", "")).startswith("ZZ"): return self._send(400, {"status": "FAILURE", "error": {"code": "GA001", "message": "Orders are currently not supported for commodity segment.", "metadata": None}})
                 if path.endswith("/order/create") and str(body.get("trading_symbol", "")).startswith("ZZ"): return self._send(400, {"status": "FAILURE", "error": {"code": "GA001", "message": "invalid symbol"}})
                 if path.endswith("/order/create"): o = ex.place(body); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": o["order_status"], "remark": "ok"}})
                 if path.endswith("/order/cancel"): o = ex.cancel(body["groww_order_id"]); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": "CANCELLED"}})

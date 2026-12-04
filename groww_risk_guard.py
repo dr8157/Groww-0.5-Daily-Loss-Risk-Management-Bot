@@ -337,11 +337,18 @@ class Guard:
         keys = {}
         for o in orders:
             if (o.get("filled_quantity") or 0) > 0: keys.setdefault(o.get("segment"), set()).add(f"{o['exchange']}_{o['trading_symbol']}")
-        for p in positions: keys.setdefault(p["segment"], set()).add(f"{p['exchange']}_{p['trading_symbol']}")
+        for p in positions:
+            if p.get("quantity"): keys.setdefault(p["segment"], set()).add(f"{p['exchange']}_{p['trading_symbol']}")      # closed / expired contracts need no price
         ltp = dict(self.last_ltp)
         for seg, ks in keys.items():
             try: ltp.update(self.api.ltp(seg, sorted(ks)))
-            except RuntimeError as e: self.log(f"LTP fetch failed ({seg}): {e}", "WARN")
+            except RuntimeError as e:
+                got = 0
+                for k in sorted(ks):                                      # one bad symbol must not cost us every other price
+                    try: ltp.update(self.api.ltp(seg, [k])); got += 1
+                    except RuntimeError: pass
+                if got < len(ks) and f"ltpfail_{seg}" not in self.tamper_alerted: self.tamper_alerted.add(f"ltpfail_{seg}"); self.log(f"LTP fetch problem ({seg}): {e}; {got} of {len(ks)} prices obtained one by one", "WARN")
+                if got == len(ks): self.tamper_alerted.discard(f"ltpfail_{seg}")
         self.last_ltp = ltp
         return orders, positions, ltp
 

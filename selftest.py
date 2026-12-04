@@ -162,6 +162,16 @@ def s_ipblock():
     srv.shutdown(); shutil.rmtree(d)
 
 
+def s_ordercheck():
+    print("Scenario 14: --ordercheck places a far-from-market limit and cancels it")
+    ex, G, clk, al, srv, d = setup(); import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf): ok = g.ordercheck(G.api, SYM, 65, ask=False, wait=0)
+    check("ordercheck reports success", ok, buf.getvalue()[-200:])
+    check("test order was a BUY LIMIT at half the price and ended cancelled", any(c[0] == "cancel" for c in ex.calls) and ex.orders[-1]["order_status"] == "CANCELLED" and ex.orders[-1]["price"] == 50.0 and ex.net(SYM) == 0, str(ex.orders[-1]))
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -229,7 +239,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

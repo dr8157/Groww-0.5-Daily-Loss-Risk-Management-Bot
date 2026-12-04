@@ -475,6 +475,30 @@ class Guard:
                 self.ensure_commit(now); self.eod(now); self.probe(now); time.sleep(20)
 
 
+def ordercheck(api, sym, qty, ask=True, wait=2.0):
+    """REAL order test with no real risk: a BUY LIMIT at half the current price (cannot fill), then cancel it. Proves create + cancel work from this server/IP."""
+    key = "NSE_" + sym; r = api.ltp("FNO", [key]).get(key); px = r.get("ltp") if isinstance(r, dict) else r
+    if not px or float(px) < 0.5: print("No usable price (or too cheap to test safely). Pick an option trading above Rs0.50."); return False
+    price = round(int(float(px) * 0.5 / 0.05) * 0.05, 2)
+    print(f"Will place: BUY {qty} {sym} LIMIT @ Rs{price} (market Rs{float(px):.2f}, so it cannot fill), then cancel it.")
+    if ask and input("Type y to place the test order: ").strip().lower() != "y": print("cancelled by you"); return False
+    ref = "RGCHK" + str(int(time.time()))[-8:]
+    try: o = api.place(trading_symbol=sym, quantity=qty, price=price, validity="DAY", exchange="NSE", segment="FNO", product="NRML", order_type="LIMIT", transaction_type="BUY", order_reference_id=ref)
+    except RuntimeError as e: print("ORDER FAILED:", str(e)[:300]); return False
+    oid = (o.get("payload") or o).get("groww_order_id"); print("order accepted by Groww, id", oid)
+    time.sleep(wait)
+    def status():
+        for x in api.orders("FNO"):
+            if x.get("groww_order_id") == oid: return str(x.get("order_status", "")).upper(), x
+        return "NOT LISTED", {}
+    st, x = status(); print("status after placing:", st)
+    if st in ("EXECUTED", "COMPLETED") or (x.get("filled_quantity") or 0) > 0: print("WARNING: the test order FILLED. You now hold", sym, "- close it manually."); return False
+    try: api.cancel(oid, "FNO"); print("cancel sent")
+    except RuntimeError as e: print("cancel call returned:", str(e)[:160])
+    time.sleep(wait); st, _ = status(); print("final status:", st)
+    ok = st in ("CANCELLED", "CANCELED"); print("RESULT:", "ORDER PLACE + CANCEL WORK from this server" if ok else "not confirmed - check the Orders tab in Groww and cancel manually"); return ok
+
+
 # ---------------------------------------------------------------------------------------------------------------- read-only report
 def check(cfg, api):
     day = dt.datetime.now(IST).date(); g = Guard(cfg, api, live=False)
@@ -489,7 +513,7 @@ def check(cfg, api):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--config", default="config.json"); ap.add_argument("--live", action="store_true"); ap.add_argument("--yes", action="store_true", help="skip the LIVE confirmation prompt (for a service)"); ap.add_argument("--check", action="store_true"); ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--preflight", action="store_true", help="exit 0 only if the token can be created and the account is readable (run from cron before 09:15 and alert on failure)")
+    ap.add_argument("--ordercheck", metavar="SYMBOL", help="place a far-from-market BUY LIMIT for 1 lot of SYMBOL (e.g. NIFTY26D0826100CE) and cancel it: proves real orders work"); ap.add_argument("--qty", type=int, default=65); ap.add_argument("--preflight", action="store_true", help="exit 0 only if the token can be created and the account is readable (run from cron before 09:15 and alert on failure)")
     ap.add_argument("--seed-month", type=float, help="set this month's P&L so far (negative = loss) before today, e.g. --seed-month -12000")
     a = ap.parse_args()
     if a.selftest:
@@ -503,6 +527,7 @@ def main():
         try: api.mint(); api.positions("FNO"); print("PREFLIGHT OK: token created, account readable"); return
         except RuntimeError as e:
             Guard(cfg, api, cfg_path=a.config).alert(f"PREFLIGHT FAILED - the risk guard is NOT protecting your account today: {e}", "CRIT"); sys.exit(1)
+    if a.ordercheck: sys.exit(0 if ordercheck(api, a.ordercheck, a.qty) else 1)
     if a.check: return check(cfg, api)
     if a.live and not a.yes and input("LIVE mode places real cancel/square-off orders on your Groww account. Type YES to continue: ").strip() != "YES": sys.exit("aborted")
     Guard(cfg, api, live=a.live, cfg_path=a.config).run()

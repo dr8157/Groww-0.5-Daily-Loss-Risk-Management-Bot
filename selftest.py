@@ -146,6 +146,22 @@ def s_backoff():
     srv.shutdown(); shutil.rmtree(d)
 
 
+def s_ipblock():
+    print("Scenario 13: Groww refuses orders from an unregistered IP (the 4 Dec failure): detect it, never loop on re-login, say so")
+    import json
+    ex, G, clk, al, srv, d = setup(); ex.ip_blocked = True; n0 = len(ex.token_bodies); G.cycle()
+    h = json.load(open(os.path.join(d, "health.json")))
+    check("order gate reports blocked", h.get("orders_ok") is False, str(h))
+    check("CRIT alert raised about blocked orders", any("ORDER ACCESS BLOCKED" in a for a in al), str(al))
+    ex.place(order("SELL", 130)); ex.ltp[KEY] = 140.0; G.state.update(day=str(clk["t"].date()), day_locked=True, lock_reason="daily"); G.save()
+    tok_before = G.api.token
+    for _ in range(5): G.cycle()
+    check("no token re-mint storm while the IP is blocked", len(ex.token_bodies) - n0 <= 1 and G.api.token == tok_before, f"mints={len(ex.token_bodies) - n0}")
+    ex.ip_blocked = False; G._gate_at = None; G.cycle(); h = json.load(open(os.path.join(d, "health.json")))
+    check("gate reports open once the IP is fixed", h.get("orders_ok") is True, str(h))
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -213,7 +229,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

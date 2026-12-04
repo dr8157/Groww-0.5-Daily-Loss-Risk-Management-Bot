@@ -28,6 +28,10 @@ Credentials: GROWW_TOKEN (access token) or GROWW_KEY + GROWW_SECRET (the guard m
 """
 import argparse, csv, datetime as dt, hashlib, hmac, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 from zoneinfo import ZoneInfo
+import socket
+if os.environ.get("RISK_GUARD_IPV4", "1") != "0":           # Groww's order whitelist is an IPv4 address: never let requests leave over IPv6
+    _gai = socket.getaddrinfo
+    socket.getaddrinfo = lambda host, port, family=0, type=0, proto=0, flags=0: _gai(host, port, socket.AF_INET, type, proto, flags)
 
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULTS = dict(
@@ -107,6 +111,7 @@ class Groww:
                 return json.loads(urllib.request.urlopen(urllib.request.Request(url, data=data, headers=hdr, method=method), timeout=15).read())
             except urllib.error.HTTPError as e:
                 msg = e.read().decode()[:300]; last = f"HTTP {e.code} {msg}"
+                if e.code in (401, 403) and ("GA005" in msg or "unregistered IP" in msg): raise RuntimeError("IP_BLOCKED: Groww refuses requests from this server's IP (GA005 unregistered IP). Orders cannot be placed. " + msg[:120])
                 if e.code == 401:                                      # token expired -> forget it (and the cached copy), mint again
                     self.token = None
                     try: os.remove(self.token_file)
@@ -118,6 +123,19 @@ class Groww:
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 last = str(e); time.sleep(min(8, 2 ** attempt))
         raise RuntimeError("Groww API unreachable: " + str(last))
+
+    def order_gate(self):
+        """zero-risk check that Groww accepts ORDER requests from this server: send an order for an invalid symbol. 400 = gate open; GA005 = IP blocked."""
+        try:
+            r = self.call("POST", "/v1/order/create", body=dict(trading_symbol="ZZPROBEINVALID", quantity=1, price=0.05, validity="DAY", exchange="NSE", segment="FNO", product="NRML", order_type="LIMIT", transaction_type="BUY", order_reference_id="RGPROBE" + str(int(time.time()))[-8:]), tries=1)
+            oid = (r.get("payload") or {}).get("groww_order_id")
+            if oid:
+                try: self.cancel(oid)
+                except Exception: pass
+            return True, "accepted an order request (probe order cancelled)"
+        except RuntimeError as e:
+            if "IP_BLOCKED" in str(e): return False, str(e)
+            return True, "order gate open (probe rejected as invalid, as intended)"
 
     def orders(self, segment):
         out, page = [], 0
@@ -382,7 +400,7 @@ class Guard:
     # ---- one monitoring cycle
     def cycle(self):
         now = self.now_fn(); day = now.date(); self.roll_state(day); self.ensure_commit(now)
-        try: orders, positions, ltp = self.snapshot(day); self.fail_since = None; self.health(True)
+        try: orders, positions, ltp = self.snapshot(day); self.fail_since = None; self.health(True); self.check_orders(now, 120)
         except RuntimeError as e:
             self.health(False, e); self.fail_since = self.fail_since or now; self.log(f"cannot read account: {e}", "ERROR")
             if (now - self.fail_since).total_seconds() > 60 and "alerted_fail" not in self.state.get("_t", {}):
@@ -421,12 +439,19 @@ class Guard:
                 self.state["ledger_day"] = str(day); self.save()
             except RuntimeError as e: self.log(f"EOD record failed: {e}", "ERROR")
 
+    def check_orders(self, now, every):
+        if getattr(self, "_gate_at", None) is not None and (now - self._gate_at).total_seconds() < every: return
+        self._gate_at = now; ok, msg = self.api.order_gate(); self._gate_ok = ok
+        if not ok and "gate_alert" not in self.tamper_alerted: self.tamper_alerted.add("gate_alert"); self.alert("ORDER ACCESS BLOCKED: " + msg + " The guard CANNOT close positions. Fix the Groww IP whitelist now.", "CRIT")
+        if ok: self.tamper_alerted.discard("gate_alert")
+        self.health(getattr(self, "_login_ok", True), getattr(self, "_login_err", ""))
+
     def health(self, ok, err=""):
         """heartbeat for the phone page: is the guard alive and can it read Groww?"""
         f = os.path.join(self.c["state_dir"], "health.json" if self.live else "health.dry.json"); h = {}
         try: h = json.load(open(f))
         except Exception: pass
-        now = self.now_fn(); h.update(ts=f"{now:%Y-%m-%d %H:%M:%S}", login_ok=bool(ok), error=("" if ok else str(err)[:160]), in_hours=self.in_hours(now), live=self.live)
+        now = self.now_fn(); self._login_ok, self._login_err = ok, err; h.update(orders_ok=getattr(self, "_gate_ok", None), ts=f"{now:%Y-%m-%d %H:%M:%S}", login_ok=bool(ok), error=("" if ok else str(err)[:160]), in_hours=self.in_hours(now), live=self.live)
         if ok: h["last_ok"] = h["ts"]
         try: json.dump(h, open(f, "w"))
         except Exception: pass
@@ -435,7 +460,7 @@ class Guard:
         """outside market hours: prove every few minutes that the login still works"""
         if (getattr(self, "_probed", None) is not None) and (now - self._probed).total_seconds() < 300: return
         self._probed = now
-        try: self.api.positions(self.c["segments"][0]); self.health(True)
+        try: self.api.positions(self.c["segments"][0]); self.health(True); self.check_orders(now, 300)
         except Exception as e: self.health(False, e)
 
     def run(self):

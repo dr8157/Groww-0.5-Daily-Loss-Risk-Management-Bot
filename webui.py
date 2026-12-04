@@ -38,7 +38,8 @@ def health_line(c):
     limit = 60 if h.get("in_hours") else 900
     if age > limit: return f"<p class=bad>&#9888; Guard status: STALE, last heartbeat {int(age // 60)} min ago. The guard may be stopped.</p>"
     if not h.get("login_ok"): return f"<p class=bad>&#9888; Groww login FAILED: {html.escape(h.get('error', ''))[:140]}<br>The guard is NOT protecting you. Last OK: {h.get('last_ok', 'never')}</p>"
-    return f"<p class=ok>&#10003; Guard running &middot; Groww login OK &middot; checked {int(age)}s ago ({'market hours' if h.get('in_hours') else 'outside market hours'})</p>"
+    if h.get("orders_ok") is False: return "<p class=bad>&#9888; ORDER ACCESS BLOCKED (Groww says this server's IP is not registered). The guard can read your account but CANNOT close positions. Do not trade.</p>"
+    return f"<p class=ok>&#10003; Guard running &middot; Groww login OK &middot; order access {'OK' if h.get('orders_ok') else 'not yet checked'} &middot; checked {int(age)}s ago ({'market hours' if h.get('in_hours') else 'outside market hours'})</p>"
 
 
 def page(msg=""):

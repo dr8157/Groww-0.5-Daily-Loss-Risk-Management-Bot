@@ -51,6 +51,8 @@ def serve(ex):
             if path.endswith("/token/api/access"): ex.tok += 1; ex.token_bodies.append(body); t = f"TOK{ex.tok}"; ex.valid.add(t); return self._send(200, {"token": t})
             if not self._auth(): return self._send(401, {"status": "FAILURE"})
             try:
+                if path.endswith("/order/create") and getattr(ex, "ip_blocked", False): return self._send(401, {"status": "FAILURE", "error": {"code": "GA005", "message": "Request from unregistered IP address.", "metadata": None}})
+                if path.endswith("/order/create") and str(body.get("trading_symbol", "")).startswith("ZZ"): return self._send(400, {"status": "FAILURE", "error": {"code": "GA001", "message": "invalid symbol"}})
                 if path.endswith("/order/create"): o = ex.place(body); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": o["order_status"], "remark": "ok"}})
                 if path.endswith("/order/cancel"): o = ex.cancel(body["groww_order_id"]); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": "CANCELLED"}})
             except ValueError as e: return self._send(400, {"status": "FAILURE", "error": str(e)})

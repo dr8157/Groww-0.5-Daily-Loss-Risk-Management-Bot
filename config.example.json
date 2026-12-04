@@ -6,7 +6,7 @@
   "warn_pcts": [50, 80],
   "poll_seconds": 2.0,
   "locked_poll_seconds": 1.0,
-  "segments": ["FNO", "CASH"],
+  "segments": ["FNO", "CASH", "COMMODITY"],
   "include_charges": true,
   "brokerage_per_order": 20.0
 }

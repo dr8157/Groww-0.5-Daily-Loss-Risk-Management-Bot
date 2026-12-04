@@ -172,6 +172,18 @@ def s_ordercheck():
     srv.shutdown(); shutil.rmtree(d)
 
 
+def s_commodity():
+    print("Scenario 15: commodities (MCX): watched, evening hours covered, own charges")
+    ex, G, clk, al, srv, d = setup(); T = lambda h, mi: dt.datetime(2026, 12, 3, h, mi, tzinfo=IST)
+    check("FNO-only config stops watching at 15:31 and in the evening", not G.in_hours(T(15, 31)) and not G.in_hours(T(20, 0)))
+    G.c["segments"] = ["FNO", "CASH", "COMMODITY"]
+    check("with COMMODITY it watches through the evening", G.in_hours(T(20, 0)) and G.in_hours(T(23, 50)) and not G.in_hours(T(23, 59)) and not G.in_hours(T(9, 0)))
+    o = [dict(trading_symbol="GOLDM26JANFUT", exchange="MCX", segment="COMMODITY", product="NRML", transaction_type="SELL", filled_quantity=10, average_fill_price=125290.0, order_status="EXECUTED", exchange_time="2026-12-03T12:00:00")]
+    net, gross, ch, sym = g.compute_pnl(o, {"MCX_GOLDM26JANFUT": 125300.0}, dt.date(2026, 12, 3), 20.0, True)
+    check("short 10 gold-mini units: P&L -100 gross, charges small (not the 0.15% options tax)", abs(gross + 100) < 1 and 20 < ch < 200, f"gross={gross} ch={ch}")
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def bell_setup(now, cfg_extra=None, prev_days=()):
     """guard with a real config file, so edits to it can be tested"""
     ex = m.Exchange(); ex.ltp[KEY] = 100.0; srv = m.serve(ex); d = tempfile.mkdtemp(prefix="rg_")
@@ -239,7 +251,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

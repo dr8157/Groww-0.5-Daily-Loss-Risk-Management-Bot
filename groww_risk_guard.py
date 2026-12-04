@@ -36,7 +36,7 @@ if os.environ.get("RISK_GUARD_IPV4", "1") != "0":           # Groww's order whit
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULTS = dict(
     capital=1_000_000, daily_limit_inr=None, daily_limit_pct=0.5, monthly_limit_inr=None, monthly_limit_pct=3.0,
-    trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=2.0, locked_poll_seconds=1.0, segments=["FNO", "CASH"],
+    trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=2.0, locked_poll_seconds=1.0, segments=["FNO", "CASH", "COMMODITY"], commodity_close="23:55", commodity_eod="23:58",
     market_open="09:15", market_close="15:30", eod_record="15:40", include_charges=True, brokerage_per_order=20.0,
     use_limit_fallback=True, max_squareoff_rounds=4, loosen_delay_days=0, state_dir="state", base_url="https://api.groww.in", order_prefix="RG")
 FROZEN_KEYS = ("daily_cap", "monthly_cap", "trip_buffer_pct", "warn_pcts")   # the limits that freeze at the bell
@@ -165,15 +165,22 @@ def est_charges(buy_val, sell_val, n_orders, day, brokerage):
     return bro + stt + exch + sebi + stamp + 0.18 * (bro + exch + sebi)
 
 
+def est_charges_mcx(buy_val, sell_val, n_orders, brokerage):
+    """approximate costs on MCX futures: CTT 0.01% on sell value (commodity OPTIONS differ: 0.05% on premium, so this slightly understates them)"""
+    ctt = 0.0001 * sell_val; exch = 0.000021 * (buy_val + sell_val); sebi = 1e-6 * (buy_val + sell_val); stamp = 0.00002 * buy_val; bro = brokerage * n_orders
+    return bro + ctt + exch + sebi + stamp + 0.18 * (bro + exch + sebi)
+
+
 def compute_pnl(orders, ltp, day, brokerage, include_charges=True):
     """Average-cost P&L from today's fills. Returns (net, gross, charges, per_symbol)."""
     fills = [o for o in orders if (o.get("filled_quantity") or 0) > 0 and str(o.get("order_status", "")).upper() not in ("REJECTED", "FAILED")]
     fills.sort(key=lambda o: str(o.get("exchange_time") or o.get("created_at") or ""))
-    sym = {}; buy_val = sell_val = 0.0
+    sym = {}; buy_val = sell_val = mbuy = msell = 0.0
     for o in fills:
         s = sym.setdefault((o["exchange"], o["trading_symbol"]), dict(qty=0, avg=0.0, realised=0.0, product=o.get("product"), segment=o.get("segment"), orders=0))
         q, px = int(o["filled_quantity"]), float(o["average_fill_price"]); sgn = 1 if str(o["transaction_type"]).upper() == "BUY" else -1; s["orders"] += 1
-        buy_val += px * q if sgn > 0 else 0; sell_val += px * q if sgn < 0 else 0
+        if o.get("exchange") == "MCX": mbuy += px * q if sgn > 0 else 0; msell += px * q if sgn < 0 else 0
+        else: buy_val += px * q if sgn > 0 else 0; sell_val += px * q if sgn < 0 else 0
         while q > 0:
             if s["qty"] == 0 or (s["qty"] > 0) == (sgn > 0):                       # opening / adding
                 s["avg"] = (s["avg"] * abs(s["qty"]) + px * q) / (abs(s["qty"]) + q); s["qty"] += sgn * q; q = 0
@@ -185,7 +192,8 @@ def compute_pnl(orders, ltp, day, brokerage, include_charges=True):
         p = ltp.get(f"{ex}_{ts}"); s["ltp"] = p
         s["unreal"] = (p - s["avg"]) * s["qty"] if (s["qty"] and p is not None) else 0.0
         gross += s["realised"] + s["unreal"]
-    ch = est_charges(buy_val, sell_val, sum(s["orders"] for s in sym.values()), day, brokerage) if include_charges and fills else 0.0
+    n_mcx = sum(s["orders"] for k, s in sym.items() if k[0] == "MCX"); n_oth = sum(s["orders"] for k, s in sym.items() if k[0] != "MCX")
+    ch = ((est_charges(buy_val, sell_val, n_oth, day, brokerage) if n_oth else 0.0) + (est_charges_mcx(mbuy, msell, n_mcx, brokerage) if n_mcx else 0.0)) if include_charges and fills else 0.0
     return gross - ch, gross, ch, sym
 
 
@@ -426,11 +434,12 @@ class Guard:
 
     # ---- loop
     def in_hours(self, now):
-        o, c = [int(x) for x in self.c["market_open"].split(":")], [int(x) for x in self.c["market_close"].split(":")]
+        close = self.c["commodity_close"] if "COMMODITY" in self.c["segments"] else self.c["market_close"]      # MCX trades into the late evening
+        o, c = [int(x) for x in self.c["market_open"].split(":")], [int(x) for x in close.split(":")]
         return now.weekday() < 5 and dt.time(o[0], o[1]) <= now.time() <= dt.time(c[0], c[1])
 
     def eod(self, now):
-        e = [int(x) for x in self.c["eod_record"].split(":")]
+        e = [int(x) for x in (self.c["commodity_eod"] if "COMMODITY" in self.c["segments"] else self.c["eod_record"]).split(":")]
         day = now.date()
         if now.weekday() < 5 and now.time() >= dt.time(e[0], e[1]) and self.state.get("ledger_day") != str(day):
             try:

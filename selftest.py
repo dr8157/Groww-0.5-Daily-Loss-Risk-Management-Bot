@@ -52,6 +52,47 @@ def s_daily():
     srv.shutdown(); shutil.rmtree(d)
 
 
+# 7 Dec 2026: real fills from the day the Rs5,000 stop fired late (entry 14:00, guard exit 14:48)
+REPLAY = {  # strike+type: (entry side qty, entry price, exit price at 14:48)
+    "NIFTY26D0825900CE": (-130, 35.45, 53.7), "NIFTY26D0825900PE": (-130, 174.25, 142.4), "NIFTY26D0825650CE": (-130, 156.5, 206.15), "NIFTY26D0825650PE": (-130, 45.55, 34.2),
+    "NIFTY26D0825850CE": (-130, 50.05, 80.55), "NIFTY26D0825850PE": (-130, 138.75, 108.35), "NIFTY26D0825700CE": (-130, 122.5, 170.8), "NIFTY26D0825700PE": (-130, 61.6, 46.58),
+    "NIFTY26D0825750CE": (-65, 93.0, 137.6), "NIFTY26D0825750PE": (-65, 82.05, 61.1), "NIFTY26D0825800CE": (-65, 69.25, 107.65), "NIFTY26D0825800PE": (-65, 107.95, 80.4),
+    "NIFTY26D0825400PE": (650, 9.55, 8.1), "NIFTY26D0826100CE": (650, 8.5, 14.85)}
+
+
+def s_replay(big_buffer=True):
+    print("Scenario: replay of 7 Dec 2026 (12 short strikes plus 2 long wings, price walks from the 14:00 entry to the 14:48 exit prices)")
+    ex, G, clk, al, srv, d = setup(); G.c["segments"] = ["FNO"]; G.c["capital"] = 1_000_000.0
+    if not big_buffer: G.c["big_exposure_pct"] = 10_000.0
+    for sym, (q, ent, ext) in REPLAY.items(): ex.ltp["NSE_" + sym] = ent; ex.place(order("BUY" if q > 0 else "SELL", abs(q), sym=sym))
+    tripped_at = None
+    for i in range(0, 11):
+        f = i / 10
+        for sym, (q, ent, ext) in REPLAY.items(): ex.ltp["NSE_" + sym] = ent + (ext - ent) * f
+        st = G.cycle()
+        if G.state.get("day_locked") and tripped_at is None: tripped_at = f; break
+    gross = sum((o["average_fill_price"] * o["filled_quantity"]) * (1 if o["transaction_type"] == "SELL" else -1) for o in ex.orders)
+    held = sum(abs(ex.net(s)) for s in REPLAY)
+    print(f"  tripped at {tripped_at} of the move, realised gross {gross:,.0f}")
+    check("guard trips during the walk", tripped_at is not None)
+    check("account is completely flat after the square-off", held == 0, f"left={held}")
+    sq = [c[1]["transaction_type"] for c in ex.calls if c[0] == "create" and c[1]["order_reference_id"].startswith("RG")]
+    check("all 14 legs closed, shorts bought back before wings are sold", len(sq) == 14 and sq == ["BUY"] * 12 + ["SELL"] * 2, str(sq))
+    if big_buffer: check("big short book trips early: loss at the exit stays under the Rs5,000 limit (the real day lost 6,647 gross)", gross > -5000, f"gross={gross:.0f}")
+    srv.shutdown(); shutil.rmtree(d)
+    return gross
+
+
+def s_positions_source():
+    print("Scenario: Groww's own position records give a worse P&L than the order rebuild -> the worse one is used")
+    ex, G, clk, al, srv, d = setup(); ex.place(order("SELL", 130)); G.cycle()
+    real = ex.orders[0]["average_fill_price"]; orig = ex.positions
+    ex.positions = lambda: [dict(p, debit_price=real - 20) for p in orig()]              # Groww books the short 20 lower than our order list says
+    st = move(ex, G, 100.0)
+    check("status shows the worse position-record P&L", st["net_pnl"] < st["net_pnl_orders"] - 2000, str(st))
+    srv.shutdown(); shutil.rmtree(d)
+
+
 def s_monthly():
     print("Scenario 2: month already -Rs27,000, so today's limit shrinks to Rs3,000 and the month locks")
     ex, G, clk, al, srv, d = setup(ledger={"2026-12-00": -27000.0})
@@ -276,7 +317,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity, s_unsupported, s_segfail): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity, s_unsupported, s_segfail, s_replay, s_positions_source): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

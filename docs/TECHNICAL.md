@@ -59,3 +59,14 @@ RestartSec=5
 - **Optional OS lock**: `os_lock.sh` (root cron, `chattr +i`) makes the file read-only 09:14-15:40.
 
 Honest limit: this stops in-the-moment edits and restarts, but anyone with shell access can still kill the guard, edit the code or the seal key. For real immutability run the guard as another user / on a server you cannot sudo into.
+
+
+## Faster, earlier stops (added after 7 Dec 2026)
+
+On 7 Dec the Rs5,000 stop fired but the position closed at about -Rs6,650 gross (-Rs7,900 with charges): a 12-strike short ladder moved faster than a 2-second poll and a 5-second one-by-one square-off could follow. Changes:
+
+* **Earlier trip for a big short book.** If open short premium is at least `big_exposure_pct` (default 10) % of `capital`, the trip buffer becomes `big_exposure_buffer_pct` (default 40), so the guard trips at 60% of the limit instead of 90%. Replaying 7 Dec, it trips at about -Rs2,600 gross instead of -Rs6,650. These two numbers are a heuristic: tune them to your position sizes.
+* **Parallel square-off.** All closing orders of a wave go out at once: wave 1 buys back every short, wave 2 sells the long wings (margin is released first). `order_workers` sets the thread count.
+* **Faster polling.** Segments are read in parallel; default poll is 1 second. An idle commodity segment is re-read every `idle_segment_seconds` (10).
+* **Second P&L source.** Groww's own position records (today's credit/debit quantity and price) give a second P&L. The worse of it and the order-list rebuild is used. Disable with `positions_check: false`.
+* **Replay test.** `selftest.py` replays the real 7 Dec fills (`s_replay`).

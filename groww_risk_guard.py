@@ -26,7 +26,7 @@ MODES
 
 Credentials: GROWW_TOKEN (access token) or GROWW_KEY + GROWW_SECRET (the guard mints the token itself). Optional: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
 """
-import argparse, csv, datetime as dt, hashlib, hmac, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, concurrent.futures, csv, datetime as dt, hashlib, hmac, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 from zoneinfo import ZoneInfo
 import socket
 if os.environ.get("RISK_GUARD_IPV4", "1") != "0":           # Groww's order whitelist is an IPv4 address: never let requests leave over IPv6
@@ -36,7 +36,7 @@ if os.environ.get("RISK_GUARD_IPV4", "1") != "0":           # Groww's order whit
 IST = ZoneInfo("Asia/Kolkata")
 DEFAULTS = dict(
     capital=1_000_000, daily_limit_inr=None, daily_limit_pct=0.5, monthly_limit_inr=None, monthly_limit_pct=3.0,
-    trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=2.0, locked_poll_seconds=1.0, segments=["FNO", "CASH", "COMMODITY"], order_unsupported_segments=["COMMODITY"], commodity_close="23:55", commodity_eod="23:58",
+    trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=1.0, locked_poll_seconds=1.0, big_exposure_pct=10.0, big_exposure_buffer_pct=40.0, positions_check=True, idle_segment_seconds=10, order_workers=8, segments=["FNO", "CASH", "COMMODITY"], order_unsupported_segments=["COMMODITY"], commodity_close="23:55", commodity_eod="23:58",
     market_open="09:15", market_close="15:30", eod_record="15:40", include_charges=True, brokerage_per_order=20.0,
     use_limit_fallback=True, max_squareoff_rounds=4, loosen_delay_days=0, state_dir="state", base_url="https://api.groww.in", order_prefix="RG")
 FROZEN_KEYS = ("daily_cap", "monthly_cap", "trip_buffer_pct", "warn_pcts")   # the limits that freeze at the bell
@@ -197,6 +197,20 @@ def compute_pnl(orders, ltp, day, brokerage, include_charges=True):
     return gross - ch, gross, ch, sym
 
 
+def positions_gross(positions, ltp):
+    """second opinion on today's gross P&L straight from Groww's own position records (today's credit/debit quantities and prices), independent of the order-list rebuild. Returns None if Groww gave no usable fields."""
+    tot, used = 0.0, False
+    for p in positions:
+        cq, dq = p.get("credit_quantity"), p.get("debit_quantity")
+        if cq is None or dq is None: continue
+        cq, dq = int(cq or 0), int(dq or 0)
+        if not (cq or dq): continue
+        cp, dp = float(p.get("credit_price") or 0), float(p.get("debit_price") or 0); net = cq - dq; px = ltp.get(f"{p.get('exchange') or 'NSE'}_{p['trading_symbol']}")
+        if net and px is None: continue                      # an open leg with no price: cannot value it here (the main estimate warns about it)
+        tot += dq * dp - cq * cp + net * (px or 0); used = True
+    return tot if used else None
+
+
 # ---------------------------------------------------------------------------------------------------------------- the guard
 class Guard:
     def __init__(self, cfg, api, live=False, now_fn=None, alert_fn=None, cfg_path=None):
@@ -310,11 +324,11 @@ class Guard:
         self.apply(com)
 
     # ---- limits
-    def limits(self, day):
+    def limits(self, day, buffer_pct=None):
         L = self.ledger(); mtd = sum(v for k, v in L.items() if k[:7] == f"{day:%Y-%m}" and k != str(day))
         month_left = self.c["monthly_cap"] - max(0.0, -mtd)
         eff = max(0.0, min(self.c["daily_cap"], month_left)); reason = "month" if month_left < self.c["daily_cap"] else "day"
-        return dict(mtd=mtd, month_left=month_left, effective=eff, trip_level=eff * (1 - self.c["trip_buffer_pct"] / 100), reason=reason)
+        return dict(mtd=mtd, month_left=month_left, effective=eff, trip_level=eff * (1 - max(self.c["trip_buffer_pct"], buffer_pct or 0) / 100), reason=reason)
 
     def roll_state(self, day):
         if self.state.get("day") != str(day):
@@ -324,26 +338,40 @@ class Guard:
 
     # ---- data
     def snapshot(self, day):
-        orders, positions = [], []; self.skipped = []
-        for seg in self.c["segments"]:
-            try:
-                so = [dict(o, segment=o.get("segment") or seg) for o in self.api.orders(seg)]; sp = [dict(p, segment=seg) for p in self.api.positions(seg)]
-            except RuntimeError as e:
+        """read every segment at the same time (wall time = the slowest segment, not the sum); an idle segment the bot cannot trade anyway (commodities) is re-read only every idle_segment_seconds"""
+        orders, positions = [], []; self.skipped = []; now = self.now_fn(); idle = getattr(self, "seg_idle", None)
+        if idle is None: idle = self.seg_idle = {}
+
+        def fetch(seg):
+            try: return seg, [dict(o, segment=o.get("segment") or seg) for o in self.api.orders(seg)], [dict(p, segment=seg) for p in self.api.positions(seg)], None
+            except RuntimeError as e: return seg, [], [], e
+        todo = [seg for seg in self.c["segments"] if not (seg in self.unsupported and seg in idle and (now - idle[seg]).total_seconds() < self.c["idle_segment_seconds"])]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool: results = list(pool.map(fetch, todo))
+        for seg, so, sp, e in results:
+            if e is not None:
                 if seg in self.unsupported and "IP_BLOCKED" not in str(e):        # a segment the bot cannot trade anyway (commodities) must never blind it for equity / F&O
                     self.skipped.append(seg)
                     if f"readfail_{seg}" not in self.tamper_alerted: self.tamper_alerted.add(f"readfail_{seg}"); self.log(f"could not read the {seg} segment ({e}): skipping it, other segments still protected", "WARN")
                     continue
-                raise
+                raise e
             self.tamper_alerted.discard(f"readfail_{seg}"); orders += so; positions += sp
+            if seg in self.unsupported and not so and not sp: idle[seg] = now
+            else: idle.pop(seg, None)
         keys = {}
         for o in orders:
             if (o.get("filled_quantity") or 0) > 0: keys.setdefault(o.get("segment"), set()).add(f"{o['exchange']}_{o['trading_symbol']}")
         for p in positions:
             if p.get("quantity"): keys.setdefault(p["segment"], set()).add(f"{p['exchange']}_{p['trading_symbol']}")      # closed / expired contracts need no price
         ltp = dict(self.last_ltp)
-        for seg, ks in keys.items():
-            try: ltp.update(self.api.ltp(seg, sorted(ks)))
-            except RuntimeError as e:
+
+        def prices(item):
+            seg, ks = item
+            try: return seg, ks, self.api.ltp(seg, sorted(ks)), None
+            except RuntimeError as e: return seg, ks, {}, e
+        if keys:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(keys)) as pool: got_all = list(pool.map(prices, keys.items()))
+            for seg, ks, got_px, e in got_all:
+                if e is None: ltp.update(got_px); continue
                 got = 0
                 for k in sorted(ks):                                      # one bad symbol must not cost us every other price
                     try: ltp.update(self.api.ltp(seg, [k])); got += 1
@@ -378,23 +406,31 @@ class Guard:
                 except RuntimeError as e: self.log(f"cancel failed {o['groww_order_id']}: {e}", "ERROR")
         return n
 
+    def _send_close(self, ex, ts, e, side, q, ref, ltp, rounds_left):
+        body = dict(trading_symbol=ts, quantity=q, validity="DAY", exchange=ex, segment=e["segment"], product=e["product"] or "NRML", order_type="MARKET", transaction_type=side, order_reference_id=ref)
+        if not self.live: self.log(f"[dry] would {side} {q} {ts} MARKET to flatten"); return
+        try:
+            r = self.api.place(**body); self.log(f"SQUARE-OFF {side} {q} {ts}: {r.get('payload', {}).get('order_status')} {r.get('payload', {}).get('remark', '')}")
+        except RuntimeError as err:
+            self.log(f"market order rejected for {ts}: {err}", "ERROR")
+            if "not supported for" in str(err).lower() and "segment" in str(err).lower(): self.unsupported.add(e["segment"]); self.log(f"Groww does not accept orders for segment {e['segment']}: the guard will stop trying and warn you instead", "CRIT"); return
+            p = ltp.get(f"{ex}_{ts}")
+            if self.c["use_limit_fallback"] and p:
+                px = round(round(p * (1.05 if side == "BUY" else 0.95) / 0.05) * 0.05, 2) or 0.05
+                try: self.api.place(**dict(body, order_type="LIMIT", price=px, order_reference_id=ref[:17] + "L" + str(rounds_left)))
+                except RuntimeError as e2: self.log(f"limit fallback failed for {ts}: {e2}", "ERROR")
+
     def square_off(self, exp, ltp, rounds_left):
-        order = sorted(exp.items(), key=lambda kv: kv[1]["qty"])                     # shorts (negative) first
-        for (ex, ts), e in order:
-            q, side = abs(int(e["qty"])), ("BUY" if e["qty"] < 0 else "SELL"); self.seq += 1
-            ref = f"{self.c['order_prefix']}{int(time.time())}x{self.seq}"[:20]
-            body = dict(trading_symbol=ts, quantity=q, validity="DAY", exchange=ex, segment=e["segment"], product=e["product"] or "NRML", order_type="MARKET", transaction_type=side, order_reference_id=ref)
-            if not self.live: self.log(f"[dry] would {side} {q} {ts} MARKET to flatten"); continue
-            try:
-                r = self.api.place(**body); self.log(f"SQUARE-OFF {side} {q} {ts}: {r.get('payload', {}).get('order_status')} {r.get('payload', {}).get('remark', '')}")
-            except RuntimeError as e:
-                self.log(f"market order rejected for {ts}: {e}", "ERROR")
-                if "not supported for" in str(e).lower() and "segment" in str(e).lower(): self.unsupported.add(e_seg := exp[(ex, ts)]["segment"]); self.log(f"Groww does not accept orders for segment {e_seg}: the guard will stop trying and warn you instead", "CRIT"); continue
-                p = ltp.get(f"{ex}_{ts}")
-                if self.c["use_limit_fallback"] and p:
-                    px = round(round(p * (1.05 if side == "BUY" else 0.95) / 0.05) * 0.05, 2) or 0.05
-                    try: self.api.place(**dict(body, order_type="LIMIT", price=px, order_reference_id=ref[:17] + "L" + str(rounds_left)))
-                    except RuntimeError as e2: self.log(f"limit fallback failed for {ts}: {e2}", "ERROR")
+        """all closing orders of a wave go out at the same moment. Wave 1 buys back every short (margin is released only after that); wave 2 sells the longs."""
+        jobs = []
+        for (ex, ts), e in sorted(exp.items(), key=lambda kv: kv[1]["qty"]):
+            self.seq += 1; side = "BUY" if e["qty"] < 0 else "SELL"
+            jobs.append((side, ex, ts, e, abs(int(e["qty"])), f"{self.c['order_prefix']}{int(time.time())}x{self.seq}"[:20]))
+        for side in ("BUY", "SELL"):
+            wave = [j for j in jobs if j[0] == side]
+            if not wave: continue
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(wave), self.c["order_workers"]))) as pool:
+                list(pool.map(lambda j: self._send_close(j[1], j[2], j[3], j[0], j[4], j[5], ltp, rounds_left), wave))
 
     def trip(self, day, net, lim):
         self.state.update(day_locked=True, lock_reason=lim["reason"], tripped_at=f"{self.now_fn():%H:%M:%S}", tripped_pnl=round(net, 2))
@@ -446,7 +482,14 @@ class Guard:
         net, gross, ch, sym = compute_pnl(orders, ltp, day, self.c["brokerage_per_order"], self.c["include_charges"])
         for k, v in sym.items():
             if v["qty"] and v.get("ltp") is None: self.log(f"no live price for open position {k[1]}: P&L may be understated", "WARN")
-        lim = self.limits(day); status = dict(ts=f"{now:%Y-%m-%d %H:%M:%S}", net_pnl=round(net, 2), gross=round(gross, 2), charges=round(ch, 2), locked=self.state.get("day_locked", False),
+        net_main = net; gross2 = positions_gross(positions, ltp) if self.c["positions_check"] else None
+        if gross2 is not None:
+            net2 = gross2 - ch
+            if net2 < net:
+                if net - net2 > 0.05 * max(1.0, self.c["daily_cap"]) and f"diverge_{day}" not in self.tamper_alerted: self.tamper_alerted.add(f"diverge_{day}"); self.log(f"Groww's position records show a worse P&L (Rs{net2:,.0f}) than the order rebuild (Rs{net:,.0f}): using the worse one", "WARN")
+                net = net2
+        short_prem = sum(abs(v["qty"]) * v["ltp"] for v in sym.values() if v["qty"] < 0 and v.get("ltp")); big = short_prem >= self.c["capital"] * self.c["big_exposure_pct"] / 100
+        lim = self.limits(day, self.c["big_exposure_buffer_pct"] if big else None); status = dict(ts=f"{now:%Y-%m-%d %H:%M:%S}", net_pnl=round(net, 2), net_pnl_orders=round(net_main, 2), short_premium=round(short_prem), big_exposure=big, gross=round(gross, 2), charges=round(ch, 2), locked=self.state.get("day_locked", False),
                                               lock_reason=self.state.get("lock_reason"), effective_limit=lim["effective"], trip_level=round(lim["trip_level"], 2), month_to_date_before_today=round(lim["mtd"], 2),
                                               open_symbols={f"{k[1]}": v["qty"] for k, v in sym.items() if v["qty"]}, unprotected=self.stuck_positions(positions, orders, sym), skipped_segments=list(getattr(self, 'skipped', [])))
         json.dump(status, open(os.path.join(self.c["state_dir"], "status.json"), "w"), indent=1)

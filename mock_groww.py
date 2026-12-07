@@ -31,8 +31,8 @@ class Exchange:
         for o in self.orders:
             if o["filled_quantity"]:
                 p = out.setdefault(o["trading_symbol"], dict(trading_symbol=o["trading_symbol"], exchange=o["exchange"], product=o["product"], credit_quantity=0, debit_quantity=0, credit_price=0, debit_price=0, quantity=0, realised_pnl=0))
-                if o["transaction_type"] == "BUY": p["credit_quantity"] += o["filled_quantity"]; p["credit_price"] = o["average_fill_price"]      # Groww: credit = BUY side
-                else: p["debit_quantity"] += o["filled_quantity"]; p["debit_price"] = o["average_fill_price"]
+                if o["transaction_type"] == "BUY": p["credit_price"] = (p["credit_price"] * p["credit_quantity"] + o["average_fill_price"] * o["filled_quantity"]) / (p["credit_quantity"] + o["filled_quantity"]); p["credit_quantity"] += o["filled_quantity"]      # Groww: credit = BUY side, price = average
+                else: p["debit_price"] = (p["debit_price"] * p["debit_quantity"] + o["average_fill_price"] * o["filled_quantity"]) / (p["debit_quantity"] + o["filled_quantity"]); p["debit_quantity"] += o["filled_quantity"]
                 p["quantity"] = p["credit_quantity"] - p["debit_quantity"]
         for sym, q in self.carry.items():                                                                                    # positions carried over from earlier days
             p = out.setdefault(sym, dict(trading_symbol=sym, exchange="NSE", segment="FNO", product="NRML", credit_quantity=0, debit_quantity=0, credit_price=0, debit_price=0, quantity=0, realised_pnl=0))

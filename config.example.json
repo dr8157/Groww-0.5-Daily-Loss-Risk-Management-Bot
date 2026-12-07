@@ -3,10 +3,20 @@
   "daily_limit_inr": 5000,
   "monthly_limit_inr": 30000,
   "trip_buffer_pct": 10,
-  "warn_pcts": [50, 80],
-  "poll_seconds": 2.0,
+  "warn_pcts": [
+    50,
+    80
+  ],
+  "poll_seconds": 1.0,
   "locked_poll_seconds": 1.0,
-  "segments": ["FNO", "CASH", "COMMODITY"],
+  "segments": [
+    "FNO",
+    "CASH",
+    "COMMODITY"
+  ],
   "include_charges": true,
-  "brokerage_per_order": 20.0
+  "brokerage_per_order": 20.0,
+  "big_exposure_pct": 10,
+  "big_exposure_buffer_pct": 40,
+  "positions_check": true
 }

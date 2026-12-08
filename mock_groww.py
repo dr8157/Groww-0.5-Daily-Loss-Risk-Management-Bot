@@ -14,6 +14,7 @@ class Exchange:
                  segment=b["segment"], product=b["product"], created_at=f"2026-12-03T11:00:{self.n % 60:02d}", exchange_time=f"2026-12-03T11:00:{self.n % 60:02d}", order_reference_id=b.get("order_reference_id"))
         if b["order_type"] == "MARKET" and self.reject_market: raise ValueError("market orders not allowed in this contract")
         buy = b["transaction_type"] == "BUY"
+        if getattr(self, "fail_sells", False) and not buy: o.update(order_status="FAILED", remaining_quantity=0, remark="You don’t have enough shares in your account to sell"); self.orders.append(o); self.calls.append(("create", b)); return o
         if b["order_type"] == "MARKET" or (b["order_type"] == "LIMIT" and ((buy and b["price"] >= px) or (not buy and b["price"] <= px))):
             o.update(order_status="EXECUTED", filled_quantity=b["quantity"], remaining_quantity=0, average_fill_price=px)
         self.orders.append(o); self.calls.append(("create", b)); return o
@@ -37,7 +38,7 @@ class Exchange:
         for sym, q in self.carry.items():                                                                                    # positions carried over from earlier days
             p = out.setdefault(sym, dict(trading_symbol=sym, exchange="NSE", segment="FNO", product="NRML", credit_quantity=0, debit_quantity=0, credit_price=0, debit_price=0, quantity=0, realised_pnl=0))
             p["quantity"] += q
-        return list(out.values())
+        return list(out.values()) + list(getattr(self, "fake_pos", []))
 
 
 def serve(ex):
@@ -54,7 +55,7 @@ def serve(ex):
                 if path.endswith("/order/create") and getattr(ex, "ip_blocked", False): return self._send(401, {"status": "FAILURE", "error": {"code": "GA005", "message": "Request from unregistered IP address.", "metadata": None}})
                 if path.endswith("/order/create") and getattr(ex, "refuse_orders", False) and not str(body.get("trading_symbol", "")).startswith("ZZ"): return self._send(400, {"status": "FAILURE", "error": {"code": "GA001", "message": "Orders are currently not supported for commodity segment.", "metadata": None}})
                 if path.endswith("/order/create") and str(body.get("trading_symbol", "")).startswith("ZZ"): return self._send(400, {"status": "FAILURE", "error": {"code": "GA001", "message": "invalid symbol"}})
-                if path.endswith("/order/create"): o = ex.place(body); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": o["order_status"], "remark": "ok"}})
+                if path.endswith("/order/create"): o = ex.place(body); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": o["order_status"], "remark": o.get("remark", "ok")}})
                 if path.endswith("/order/cancel"): o = ex.cancel(body["groww_order_id"]); return self._send(200, {"status": "SUCCESS", "payload": {"groww_order_id": o["groww_order_id"], "order_status": "CANCELLED"}})
             except ValueError as e: return self._send(400, {"status": "FAILURE", "error": str(e)})
             self._send(404, {})

@@ -26,7 +26,7 @@ MODES
 
 Credentials: GROWW_TOKEN (access token) or GROWW_KEY + GROWW_SECRET (the guard mints the token itself). Optional: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID.
 """
-import argparse, concurrent.futures, csv, datetime as dt, hashlib, hmac, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, concurrent.futures, csv, datetime as dt, hashlib, hmac, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from zoneinfo import ZoneInfo
 import socket
 if os.environ.get("RISK_GUARD_IPV4", "1") != "0":           # Groww's order whitelist is an IPv4 address: never let requests leave over IPv6
@@ -38,7 +38,7 @@ DEFAULTS = dict(
     capital=1_000_000, daily_limit_inr=None, daily_limit_pct=0.5, monthly_limit_inr=None, monthly_limit_pct=3.0,
     trip_buffer_pct=10.0, warn_pcts=[50, 80], poll_seconds=1.0, locked_poll_seconds=1.0, big_exposure_pct=10.0, big_exposure_buffer_pct=40.0, positions_check=True, idle_segment_seconds=10, order_workers=8, segments=["FNO", "CASH", "COMMODITY"], order_unsupported_segments=["COMMODITY"], commodity_close="23:55", commodity_eod="23:58",
     market_open="09:15", market_close="15:30", eod_record="15:40", include_charges=True, brokerage_per_order=20.0,
-    use_limit_fallback=True, max_squareoff_rounds=4, loosen_delay_days=0, state_dir="state", base_url="https://api.groww.in", order_prefix="RG")
+    use_limit_fallback=True, max_squareoff_rounds=4, max_close_attempts=6, max_close_orders_day=60, loosen_delay_days=0, state_dir="state", base_url="https://api.groww.in", order_prefix="RG")
 FROZEN_KEYS = ("daily_cap", "monthly_cap", "trip_buffer_pct", "warn_pcts")   # the limits that freeze at the bell
 OPEN_STATUS = {"NEW", "ACKED", "TRIGGER_PENDING", "APPROVED", "MODIFICATION_REQUESTED", "OPEN", "PENDING"}
 
@@ -332,7 +332,7 @@ class Guard:
 
     def roll_state(self, day):
         if self.state.get("day") != str(day):
-            self.state.update(day=str(day), day_locked=False, lock_reason=None, tripped_at=None); self.warned = set()
+            self.state.update(day=str(day), day_locked=False, lock_reason=None, tripped_at=None, closing=dict(per={}, total=0, gaveup={})); self.warned = set()
         if self.state.get("month") != f"{day:%Y-%m}": self.state.update(month=f"{day:%Y-%m}", month_locked=False)
         if self.state.get("month_locked") and not self.state.get("day_locked"): self.state.update(day_locked=True, lock_reason="month")
 
@@ -408,12 +408,13 @@ class Guard:
 
     def _send_close(self, ex, ts, e, side, q, ref, ltp, rounds_left):
         body = dict(trading_symbol=ts, quantity=q, validity="DAY", exchange=ex, segment=e["segment"], product=e["product"] or "NRML", order_type="MARKET", transaction_type=side, order_reference_id=ref)
-        if not self.live: self.log(f"[dry] would {side} {q} {ts} MARKET to flatten"); return
+        if not self.live: self.log(f"[dry] would {side} {q} {ts} MARKET to flatten"); return None
         try:
-            r = self.api.place(**body); self.log(f"SQUARE-OFF {side} {q} {ts}: {r.get('payload', {}).get('order_status')} {r.get('payload', {}).get('remark', '')}")
+            r = self.api.place(**body); pl = r.get("payload", {}); self.log(f"SQUARE-OFF {side} {q} {ts}: {pl.get('order_status')} {pl.get('remark', '')}")
+            return (str(pl.get("order_status") or "").upper(), str(pl.get("remark") or ""))
         except RuntimeError as err:
             self.log(f"market order rejected for {ts}: {err}", "ERROR")
-            if "not supported for" in str(err).lower() and "segment" in str(err).lower(): self.unsupported.add(e["segment"]); self.log(f"Groww does not accept orders for segment {e['segment']}: the guard will stop trying and warn you instead", "CRIT"); return
+            if "not supported for" in str(err).lower() and "segment" in str(err).lower(): self.unsupported.add(e["segment"]); self.log(f"Groww does not accept orders for segment {e['segment']}: the guard will stop trying and warn you instead", "CRIT"); return None
             p = ltp.get(f"{ex}_{ts}")
             if self.c["use_limit_fallback"] and p:
                 px = round(round(p * (1.05 if side == "BUY" else 0.95) / 0.05) * 0.05, 2) or 0.05
@@ -422,15 +423,30 @@ class Guard:
 
     def square_off(self, exp, ltp, rounds_left):
         """all closing orders of a wave go out at the same moment. Wave 1 buys back every short (margin is released only after that); wave 2 sells the longs."""
-        jobs = []
+        jobs = []; cl = self.state.setdefault("closing", dict(per={}, total=0, gaveup={}))
         for (ex, ts), e in sorted(exp.items(), key=lambda kv: kv[1]["qty"]):
+            key = f"{ex}:{ts}"
+            if key in cl["gaveup"]: continue
+            if cl["per"].get(key, 0) >= self.c["max_close_attempts"] or cl["total"] >= self.c["max_close_orders_day"]:
+                self.give_up(key, e, f"{cl['per'].get(key, 0)} closing orders did not flatten it" if cl["total"] < self.c["max_close_orders_day"] else f"the guard already sent {cl['total']} closing orders today"); continue
+            cl["per"][key] = cl["per"].get(key, 0) + 1; cl["total"] += 1
             self.seq += 1; side = "BUY" if e["qty"] < 0 else "SELL"
-            jobs.append((side, ex, ts, e, abs(int(e["qty"])), f"{self.c['order_prefix']}{int(time.time())}x{self.seq}"[:20]))
+            jobs.append((side, ex, ts, e, abs(int(e["qty"])), f"{self.c['order_prefix']}{int(time.time())}x{self.seq}"[:20], key))
+        self.save()
         for side in ("BUY", "SELL"):
             wave = [j for j in jobs if j[0] == side]
             if not wave: continue
             with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(wave), self.c["order_workers"]))) as pool:
-                list(pool.map(lambda j: self._send_close(j[1], j[2], j[3], j[0], j[4], j[5], ltp, rounds_left), wave))
+                res = list(pool.map(lambda j: self._send_close(j[1], j[2], j[3], j[0], j[4], j[5], ltp, rounds_left), wave))
+            for j, r in zip(wave, res):
+                if r and r[0] == "FAILED" and re.search(r"enough shares|insufficient|no (shares|holdings?)|short sell", r[1], re.I): self.give_up(j[6], j[3], f"Groww refused the {j[0]}: {r[1]}")
+
+    def give_up(self, key, e, why):
+        """a position the guard cannot close must never become an endless order loop: stop sending orders for it and tell the user"""
+        cl = self.state.setdefault("closing", dict(per={}, total=0, gaveup={}))
+        if key in cl["gaveup"]: return
+        cl["gaveup"][key] = dict(qty=e["qty"], why=why); self.save()
+        self.alert(f"STOPPED closing {key} ({e['qty']:+d}): {why}. The guard will NOT send more orders for it today. Close it by hand in the Groww app.", "CRIT")
 
     def trip(self, day, net, lim):
         self.state.update(day_locked=True, lock_reason=lim["reason"], tripped_at=f"{self.now_fn():%H:%M:%S}", tripped_pnl=round(net, 2))
@@ -441,10 +457,11 @@ class Guard:
 
     def stuck_positions(self, positions, orders, sym):
         """open positions in segments where Groww's API does not accept orders (commodities): the guard can see them but cannot close them"""
-        return {f"{k[1]}": v["qty"] for k, v in self.exposure(orders, positions, sym).items() if v["segment"] in self.unsupported}
+        gv = self.state.get("closing", {}).get("gaveup", {}); return {f"{k[1]}": v["qty"] for k, v in self.exposure(orders, positions, sym).items() if v["segment"] in self.unsupported or f"{k[0]}:{k[1]}" in gv}
 
     def split_stuck(self, exp):
-        ok = {k: v for k, v in exp.items() if v["segment"] not in self.unsupported}; stuck = {k: v for k, v in exp.items() if v["segment"] in self.unsupported}
+        gv = self.state.get("closing", {}).get("gaveup", {}); gone = lambda k: f"{k[0]}:{k[1]}" in gv
+        ok = {k: v for k, v in exp.items() if v["segment"] not in self.unsupported and not gone(k)}; stuck = {k: v for k, v in exp.items() if v["segment"] in self.unsupported}
         if stuck:
             now = self.now_fn()
             if self.stuck_alert_at is None or (now - self.stuck_alert_at).total_seconds() > 600:

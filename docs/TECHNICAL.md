@@ -70,3 +70,10 @@ On 7 Dec the Rs5,000 stop fired but the position closed at about -Rs6,650 gross 
 * **Faster polling.** Segments are read in parallel; default poll is 1 second. An idle commodity segment is re-read every `idle_segment_seconds` (10).
 * **Second P&L source.** Groww's own position records (today's credit/debit quantity and price) give a second P&L. The worse of it and the order-list rebuild is used. Disable with `positions_check: false`.
 * **Replay test.** `selftest.py` replays the real 7 Dec fills (`s_replay`).
+
+## Closing-order fuse (added after 8 Dec 2026)
+On 8 Dec the guard sent 2,036 orders for DATAPATTNS in under an hour: with the day locked it saw a +200 and a -200 row that never cleared, bought 200 (accepted) and tried to sell 200 (refused with "not enough shares"), every few seconds, every cycle. Now:
+- each symbol gets at most `max_close_attempts` (default 6) closing orders a day, and the guard at most `max_close_orders_day` (default 60) in total;
+- a SELL that Groww refuses for lack of shares/holdings stops that symbol at once;
+- when the guard gives up it raises a CRIT alert ("STOPPED closing ... close it by hand") and lists the position as unprotected on the status page; counters reset each day and survive restarts (stored in `state.json`).
+Selftest scenario 17 replays the loop and checks that orders stay bounded and stop.

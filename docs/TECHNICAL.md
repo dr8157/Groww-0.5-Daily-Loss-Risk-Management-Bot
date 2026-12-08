@@ -76,4 +76,5 @@ On 8 Dec the guard sent 2,036 orders for DATAPATTNS in under an hour: with the d
 - each symbol gets at most `max_close_attempts` (default 6) closing orders a day, and the guard at most `max_close_orders_day` (default 60) in total;
 - a SELL that Groww refuses for lack of shares/holdings stops that symbol at once;
 - when the guard gives up it raises a CRIT alert ("STOPPED closing ... close it by hand") and lists the position as unprotected on the status page; counters reset each day and survive restarts (stored in `state.json`).
+Root cause (confirmed from Groww's order list and positions): DATAPATTNS was bought 200 on BSE at 10:36 and sold 200 on NSE at 10:47, so Groww showed a +200 BSE row and a -200 NSE row. Flat overall, but the guard treated them as two positions, bought on NSE (rejected, 1,064 times) and sold on BSE (refused, 1,064 times); no shares were ever bought. The guard now nets the same share, segment and product across exchanges before deciding what to close (selftest scenario 18).
 Selftest scenario 17 replays the loop and checks that orders stay bounded and stop.

@@ -242,9 +242,9 @@ def s_unsupported():
 
 def s_loop():
     print("Scenario 17: 8 Dec runaway - a +200 and a -200 row that never clear, the sell is refused ('not enough shares'): bounded orders, then stop and alert")
-    ex, G, clk, al, srv, d = setup(); ex.fail_sells = True; ex.ltp["NSE_DATAPATTNS"] = 2500.0; ex.ltp["BSE_DATAPATTNS"] = 2500.0
+    ex, G, clk, al, srv, d = setup(); ex.fail_sells = True; ex.ltp["NSE_DATAPATTNS"] = 2500.0; ex.ltp["BSE_OTHERSYM"] = 2500.0
     ex.fake_pos = [dict(trading_symbol="DATAPATTNS", exchange="NSE", segment="CASH", product="CNC", quantity=200, credit_quantity=200, debit_quantity=0, credit_price=2500, debit_price=0, realised_pnl=0),
-                   dict(trading_symbol="DATAPATTNS", exchange="BSE", segment="CASH", product="CNC", quantity=-200, credit_quantity=0, debit_quantity=200, credit_price=0, debit_price=2500, realised_pnl=0)]
+                   dict(trading_symbol="OTHERSYM", exchange="BSE", segment="CASH", product="CNC", quantity=-200, credit_quantity=0, debit_quantity=200, credit_price=0, debit_price=2500, realised_pnl=0)]
     G.c["segments"] = ["FNO", "CASH"]; G.state.update(day=str(clk["t"].date()), day_locked=True, lock_reason="daily"); G.save()
     for _ in range(120): G.cycle()
     creates = [c for c in ex.calls if c[0] == "create" and not str(c[1].get("trading_symbol", "")).startswith("ZZ")]
@@ -253,6 +253,21 @@ def s_loop():
     n = len(creates)
     for _ in range(40): G.cycle()
     check("no further orders after the guard gave up", len([c for c in ex.calls if c[0] == "create" and not str(c[1].get("trading_symbol", "")).startswith("ZZ")]) == n)
+    srv.shutdown(); shutil.rmtree(d)
+
+
+def s_xnet():
+    print("Scenario 18: the real 8 Dec case - bought 200 on BSE, sold 200 on NSE (same share, delivery): flat overall, the guard must send nothing")
+    ex, G, clk, al, srv, d = setup(); ex.fail_sells = True; ex.ltp["NSE_DATAPATTNS"] = 4970.0; ex.ltp["BSE_DATAPATTNS"] = 4974.0
+    ex.fake_pos = [dict(trading_symbol="DATAPATTNS", exchange="BSE", segment="CASH", product="CNC", quantity=200, credit_quantity=200, debit_quantity=0, credit_price=4974.61, debit_price=0, realised_pnl=-906.3),
+                   dict(trading_symbol="DATAPATTNS", exchange="NSE", segment="CASH", product="CNC", quantity=-200, credit_quantity=0, debit_quantity=200, credit_price=0, debit_price=4970.08, realised_pnl=-906.3)]
+    G.c["segments"] = ["FNO", "CASH"]; G.state.update(day=str(clk["t"].date()), day_locked=True, lock_reason="daily"); G.save()
+    for _ in range(30): G.cycle()
+    creates = [c for c in ex.calls if c[0] == "create" and not str(c[1].get("trading_symbol", "")).startswith("ZZ")]
+    check("no closing orders at all for a position that nets to zero across exchanges", len(creates) == 0, str(len(creates)))
+    ex.fake_pos[0]["quantity"] = 300; G.state["closing"] = dict(per={}, total=0, gaveup={})
+    G.cycle(); creates = [c for c in ex.calls if c[0] == "create" and not str(c[1].get("trading_symbol", "")).startswith("ZZ")]
+    check("a real net long of 100 is still closed (one SELL 100)", len(creates) >= 1 and creates[0][1]["transaction_type"] == "SELL" and creates[0][1]["quantity"] == 100, str([c[1] for c in creates][:2]))
     srv.shutdown(); shutil.rmtree(d)
 
 
@@ -333,7 +348,7 @@ def s_bell():
 def main():
     real_sleep = g.time.sleep; g.time.sleep = lambda s: None
     try:
-        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity, s_unsupported, s_loop, s_segfail, s_replay, s_positions_source): f()
+        for f in (s_daily, s_monthly, s_dry, s_token, s_fallback, s_quiet, s_bell, s_carry, s_totp, s_health, s_backoff, s_ipblock, s_ordercheck, s_commodity, s_unsupported, s_loop, s_xnet, s_segfail, s_replay, s_positions_source): f()
     finally: g.time.sleep = real_sleep
     print("\nALL PASSED" if not FAILS else f"\nFAILED: {FAILS}"); return 1 if FAILS else 0
 

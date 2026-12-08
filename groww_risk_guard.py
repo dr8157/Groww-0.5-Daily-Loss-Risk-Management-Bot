@@ -393,6 +393,13 @@ class Guard:
             if q is None: continue
             if q: exp[k] = dict(qty=q, product=p.get("product") or exp.get(k, {}).get("product"), segment=p.get("segment") or exp.get(k, {}).get("segment") or "FNO")
             else: exp.pop(k, None)
+        grp = {}
+        for k, v in exp.items(): grp.setdefault((k[1], v["segment"], v["product"]), []).append(k)
+        for ks in grp.values():                               # the same share held long on one exchange and short on the other (8 Dec: bought BSE, sold NSE) is flat overall: never trade it back
+            if len(ks) < 2: continue
+            net = sum(exp[k]["qty"] for k in ks); keep = max(ks, key=lambda k: abs(exp[k]["qty"])); e = dict(exp[keep])
+            for k in ks: exp.pop(k)
+            if net: e["qty"] = net; exp[keep] = e
         return exp
 
     # ---- actions
